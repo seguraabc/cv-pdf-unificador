@@ -77,27 +77,34 @@ const App: React.FC = () => {
     return Array.from(new Set(cats)).sort();
   }, [entries]);
 
+  const selectAll = () => {
+    if (selectedCategories.length === categories.length) {
+      setSelectedCategories([]);
+    } else {
+      setSelectedCategories([...categories]);
+    }
+    // Resetear estados de procesamiento al cambiar selección masiva
+    setDownloadedBuffers({});
+    setProcessingList([]);
+    setMergedPdfUrl(null);
+  };
+
   const sortedAndFilteredEntries = useMemo(() => {
     if (selectedCategories.length === 0) return [];
     
-    // Primero filtramos por categorías seleccionadas
     let result = entries.filter(e => selectedCategories.includes(e.CATEGORIA));
     
-    // Aplicamos el ordenamiento
     const sorted = [...result].sort((a, b) => {
       let comparison = 0;
-      
       if (sortCriteria === 'fecha') {
         comparison = parseInt(a.FECHA || '0') - parseInt(b.FECHA || '0');
       } else if (sortCriteria === 'titulo') {
         comparison = (a.TITULO || '').localeCompare(b.TITULO || '');
       } else if (sortCriteria === 'original') {
-        // En "original", usamos el índice de aparición en el array 'entries' original
         const indexA = entries.indexOf(a);
         const indexB = entries.indexOf(b);
         comparison = indexA - indexB;
       }
-      
       return sortDirection === 'asc' ? comparison : -comparison;
     });
     
@@ -186,7 +193,7 @@ const App: React.FC = () => {
       if (onlyFailed && status !== 'error' && status !== 'pending') continue;
 
       await downloadSingleFile(file, i);
-      await new Promise(r => setTimeout(r, 800)); // Delay para evitar detección
+      await new Promise(r => setTimeout(r, 800));
     }
     setAppState(AppState.READY);
   };
@@ -209,7 +216,7 @@ const App: React.FC = () => {
   const allSuccess = filesToDownload.length > 0 && filesToDownload.every(f => downloadedBuffers[f.url]);
 
   return (
-    <div className="min-h-screen bg-slate-50 py-10 px-4 font-sans">
+    <div className="min-h-screen bg-slate-50 py-10 px-4 font-sans text-slate-900">
       <div className="max-w-5xl mx-auto">
         <header className="text-center mb-10">
           <div className="inline-flex p-3 bg-indigo-600 rounded-2xl shadow-lg mb-4 text-white">
@@ -226,7 +233,7 @@ const App: React.FC = () => {
                 <h2 className="font-bold text-slate-800 flex items-center gap-2 text-sm uppercase tracking-wider">
                   <Database size={16} className="text-indigo-600" /> Categorías
                 </h2>
-                <button onClick={loadData} disabled={appState === AppState.LOADING_CSV} className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400">
+                <button onClick={loadData} disabled={appState === AppState.LOADING_CSV} className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 transition-colors">
                   <RefreshCw size={16} className={appState === AppState.LOADING_CSV ? 'animate-spin' : ''} />
                 </button>
               </div>
@@ -234,7 +241,15 @@ const App: React.FC = () => {
               {appState === AppState.LOADING_CSV ? (
                 <div className="py-10 text-center"><Loader2 className="mx-auto animate-spin text-indigo-500 mb-2" /></div>
               ) : (
-                <div className="space-y-4">
+                <div className="space-y-3">
+                  <button 
+                    onClick={selectAll}
+                    className="w-full flex items-center justify-between px-3 py-2 bg-slate-50 hover:bg-slate-100 rounded-xl text-xs font-bold text-slate-600 transition-all border border-slate-200"
+                  >
+                    <span>{selectedCategories.length === categories.length ? 'DESMARCAR TODAS' : 'SELECCIONAR TODAS'}</span>
+                    {selectedCategories.length === categories.length ? <CheckSquare size={16} className="text-indigo-600"/> : <Square size={16} className="text-slate-400"/>}
+                  </button>
+
                   <div className="max-h-[350px] overflow-y-auto pr-2 custom-scrollbar space-y-1">
                     {categories.map(cat => (
                       <label key={cat} className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${selectedCategories.includes(cat) ? 'bg-indigo-50 border-indigo-200 text-indigo-700' : 'bg-white border-transparent hover:bg-slate-50'}`}>
@@ -242,7 +257,7 @@ const App: React.FC = () => {
                           setSelectedCategories(prev => prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]);
                           setDownloadedBuffers({}); setProcessingList([]); setMergedPdfUrl(null);
                         }} />
-                        <div className={`w-5 h-5 rounded flex items-center justify-center border ${selectedCategories.includes(cat) ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300'}`}>
+                        <div className={`w-5 h-5 rounded flex items-center justify-center border transition-all ${selectedCategories.includes(cat) ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 bg-white'}`}>
                           {selectedCategories.includes(cat) && <CheckSquare size={14} />}
                         </div>
                         <span className="text-sm font-medium truncate">{cat}</span>
@@ -255,13 +270,13 @@ const App: React.FC = () => {
 
             {filesToDownload.length > 0 && (
               <div className="space-y-3">
-                <button onClick={() => handleProcessAll(hasErrors)} disabled={appState === AppState.PROCESSING_PDFS} className="w-full py-4 bg-indigo-600 text-white font-bold rounded-2xl hover:bg-indigo-500 shadow-lg flex items-center justify-center gap-2">
+                <button onClick={() => handleProcessAll(hasErrors)} disabled={appState === AppState.PROCESSING_PDFS} className="w-full py-4 bg-indigo-600 text-white font-bold rounded-2xl hover:bg-indigo-500 shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98]">
                   {appState === AppState.PROCESSING_PDFS ? <Loader2 size={20} className="animate-spin" /> : hasErrors ? <RotateCcw size={20} /> : <Download size={20} />}
                   {hasErrors ? 'Reintentar Fallidos' : 'Iniciar Descargas'}
                 </button>
 
                 {allSuccess && (
-                  <button onClick={handleFinalMerge} className="w-full py-4 bg-slate-900 text-white font-bold rounded-2xl hover:bg-slate-800 shadow-lg flex items-center justify-center gap-2">
+                  <button onClick={handleFinalMerge} className="w-full py-4 bg-slate-900 text-white font-bold rounded-2xl hover:bg-slate-800 shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98]">
                     <Layers size={20} /> Generar PDF Final
                   </button>
                 )}
@@ -277,7 +292,7 @@ const App: React.FC = () => {
 
           <main className="lg:col-span-8">
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm min-h-[500px] flex flex-col overflow-hidden">
-              <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
+              <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-4 justify-between items-center">
                 <div className="flex gap-2">
                   <button 
                     onClick={() => setSortCriteria('original')} 
@@ -316,8 +331,8 @@ const App: React.FC = () => {
 
               <div className="p-6 flex-1 overflow-y-auto custom-scrollbar">
                 {filesToDownload.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-slate-300">
-                    <FileSearch size={64} strokeWidth={1} className="mb-4" />
+                  <div className="h-full flex flex-col items-center justify-center text-slate-300 py-20">
+                    <FileSearch size={64} strokeWidth={1} className="mb-4 text-slate-200" />
                     <p className="font-medium">Selecciona categorías para empezar</p>
                   </div>
                 ) : (
@@ -353,7 +368,7 @@ const App: React.FC = () => {
             </div>
 
             {hasErrors && (
-              <div className="mt-4 p-4 bg-amber-50 border border-amber-200 rounded-xl flex gap-3 text-amber-800 text-xs">
+              <div className="mt-4 p-4 bg-amber-50 border border-amber-200 rounded-xl flex gap-3 text-amber-800 text-xs shadow-sm">
                 <ShieldAlert size={18} className="shrink-0 text-amber-600" />
                 <div>
                   <p className="font-bold">¿Problemas con los archivos marcados?</p>
