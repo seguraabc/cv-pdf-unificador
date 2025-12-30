@@ -1,0 +1,5 @@
+{
+  "name": "CV PDF Unificador",
+  "description": "Herramienta profesional para unificar comprobantes de trayectoria profesional desde un CSV dinámico, con procesamiento 100% en memoria y filtrado por categorías.",
+  "requestFramePermissions": []
+}
