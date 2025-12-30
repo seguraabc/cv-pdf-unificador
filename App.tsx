@@ -38,7 +38,6 @@ const App: React.FC = () => {
   const [processingList, setProcessingList] = useState<ProcessingStatus[]>([]);
   const [mergedPdfUrl, setMergedPdfUrl] = useState<string | null>(null);
   
-  // Selección granular para categorías especiales: Record<entryId, { titulo: bool, analitico: bool }>
   const [subSelection, setSubSelection] = useState<Record<string, { titulo: boolean, analitico: boolean }>>({});
   
   const [sortCriteria, setSortCriteria] = useState<SortCriteria>('fecha');
@@ -59,10 +58,10 @@ const App: React.FC = () => {
       const data = await fetchCVData();
       setEntries(data);
       
-      // Inicializar subselección para categorías especiales
       const initialSub: Record<string, { titulo: boolean, analitico: boolean }> = {};
       data.forEach(entry => {
-        if (SPECIAL_CATEGORIES.includes(entry.CATEGORIA.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""))) {
+        const isSpecial = SPECIAL_CATEGORIES.includes(entry.CATEGORIA.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+        if (isSpecial) {
           initialSub[entry.id] = { 
             titulo: !!entry["LINK A COMPROBANTE"], 
             analitico: !!entry["LINK ANALITICO"] 
@@ -70,7 +69,6 @@ const App: React.FC = () => {
         }
       });
       setSubSelection(initialSub);
-      
       setAppState(AppState.READY);
     } catch (err: any) {
       setError(err.message || 'Error al conectar con el CSV.');
@@ -89,7 +87,6 @@ const App: React.FC = () => {
 
   const sortedAndFilteredEntries = useMemo(() => {
     if (selectedCategories.length === 0) return [];
-    
     let result = entries.filter(e => selectedCategories.includes(e.CATEGORIA));
 
     result.sort((a, b) => {
@@ -140,12 +137,10 @@ const App: React.FC = () => {
     setMergedPdfUrl(null);
     setError(null);
     
-    // Preparar lista de descargas basada en la subselección
     const filesToDownload: { url: string, label: string }[] = [];
     
     sortedAndFilteredEntries.forEach(entry => {
       const isSpecial = SPECIAL_CATEGORIES.includes(entry.CATEGORIA.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
-      
       if (isSpecial) {
         const selection = subSelection[entry.id];
         if (selection?.titulo && entry["LINK A COMPROBANTE"]) {
@@ -162,7 +157,7 @@ const App: React.FC = () => {
     });
 
     if (filesToDownload.length === 0) {
-      setError('No has seleccionado ningún documento para unificar.');
+      setError('No has seleccionado ningún documento válido.');
       setAppState(AppState.READY);
       return;
     }
@@ -181,19 +176,25 @@ const App: React.FC = () => {
 
       try {
         const response = await fetch(proxiedUrl);
-        if (!response.ok) throw new Error(`Error ${response.status}`);
+        if (!response.ok) throw new Error(`Servidor ocupado (${response.status})`);
         
+        const contentType = response.headers.get('content-type');
         const buffer = await response.arrayBuffer();
+        
+        // Validación básica de PDF (Header %PDF)
         const header = new Uint8Array(buffer.slice(0, 4));
         const isPdf = header[0] === 0x25 && header[1] === 0x50 && header[2] === 0x44 && header[3] === 0x46;
         
-        if (!isPdf) throw new Error('Archivo no es PDF');
+        if (!isPdf) {
+           throw new Error('El archivo no tiene formato PDF válido o el enlace es privado.');
+        }
 
         pdfBuffers.push(buffer);
         setProcessingList(prev => prev.map((item, idx) => 
           idx === i ? { ...item, status: 'success' } : item
         ));
       } catch (err: any) {
+        console.error(`Error descargando ${file.label}:`, err);
         setProcessingList(prev => prev.map((item, idx) => 
           idx === i ? { ...item, status: 'error', error: err.message } : item
         ));
@@ -201,7 +202,7 @@ const App: React.FC = () => {
     }
 
     if (pdfBuffers.length === 0) {
-      setError('No se pudo descargar ningún archivo válido.');
+      setError('No se pudo descargar ningún archivo. Verifique que los enlaces sean públicos y el proxy esté disponible.');
       setAppState(AppState.READY);
       return;
     }
@@ -212,7 +213,7 @@ const App: React.FC = () => {
       setMergedPdfUrl(URL.createObjectURL(blob));
       setAppState(AppState.READY);
     } catch (err) {
-      setError('Error al generar el documento final.');
+      setError('Error crítico al procesar la unión de los documentos.');
       setAppState(AppState.READY);
     }
   };
@@ -382,7 +383,7 @@ const App: React.FC = () => {
                   <div className="mb-6 p-5 bg-red-50 border border-red-100 rounded-2xl flex gap-4 text-red-800">
                     <AlertCircle size={20} className="text-red-600 flex-shrink-0" />
                     <div className="text-sm">
-                      <p className="font-bold text-red-900 mb-1">Error</p>
+                      <p className="font-bold text-red-900 mb-1">Error de Proceso</p>
                       <p className="opacity-90">{error}</p>
                     </div>
                   </div>
@@ -396,14 +397,16 @@ const App: React.FC = () => {
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3">
-                    {sortedAndFilteredEntries.map((entry, idx) => {
-                      const status = processingList.find(p => p.titulo.includes(entry.TITULO))?.status || 'pending';
+                    {sortedAndFilteredEntries.map((entry) => {
+                      const proc = processingList.find(p => p.titulo.includes(entry.TITULO));
+                      const status = proc?.status || 'pending';
+                      const procError = proc?.error;
                       const isSpecial = SPECIAL_CATEGORIES.includes(entry.CATEGORIA.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
                       
                       return (
                         <div key={entry.id} className={`flex flex-col p-4 rounded-2xl border transition-all ${
                           status === 'success' ? 'bg-emerald-50/50 border-emerald-100 shadow-sm' :
-                          status === 'error' ? 'bg-red-50/50 border-red-100' :
+                          status === 'error' ? 'bg-red-50 border-red-200' :
                           status === 'downloading' ? 'bg-indigo-50 border-indigo-200 shadow-md translate-x-1' :
                           'bg-white border-slate-100 hover:border-slate-300'
                         }`}>
@@ -431,11 +434,21 @@ const App: React.FC = () => {
                             </div>
                             <div className="flex-shrink-0 ml-4">
                               {status === 'success' && <CheckCircle2 size={16} className="text-emerald-500" />}
-                              {status === 'error' && <AlertCircle size={20} className="text-red-400" />}
+                              {status === 'error' && (
+                                <div className="flex flex-col items-end">
+                                  <AlertCircle size={20} className="text-red-500 mb-1" />
+                                  <span className="text-[8px] font-bold text-red-600 bg-red-100 px-1 rounded uppercase">Fallo</span>
+                                </div>
+                              )}
                             </div>
                           </div>
+                          
+                          {status === 'error' && procError && (
+                            <p className="mt-2 text-[10px] text-red-600 font-medium italic truncate">
+                              Motivo: {procError}
+                            </p>
+                          )}
 
-                          {/* Selección Granular para Formación de Grado y Posgrado */}
                           {isSpecial && (
                             <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
                               <button
@@ -484,7 +497,6 @@ const App: React.FC = () => {
         .custom-scrollbar::-webkit-scrollbar { width: 5px; }
         .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 20px; }
-        
         @keyframes bounce-subtle {
           0%, 100% { transform: translateY(0); }
           50% { transform: translateY(-3px); }

@@ -22,28 +22,25 @@ export async function mergePDFs(pdfBuffers: ArrayBuffer[]): Promise<Uint8Array> 
 }
 
 /**
- * Normalizes Google Drive links to direct download links and wraps them in a CORS proxy.
- * This is essential for browser-based fetching from Google Drive.
+ * Normalizes Google Drive links to direct download links and wraps them in a reliable CORS proxy.
  */
 export function normalizeDownloadUrl(url: string): string {
   if (!url) return '';
   
   let finalUrl = url.trim();
-  let isGoogleDrive = false;
-
-  // Extraer ID de Google Drive (soporta /file/d/ID/..., id=ID, etc.)
+  
+  // Soporte para diversos formatos de Google Drive
   const driveMatch = url.match(/(?:\/d\/|id=)([\w-]+)/);
   if (driveMatch && (url.includes('drive.google.com') || url.includes('docs.google.com'))) {
     const fileId = driveMatch[1];
-    // Usamos el endpoint de exportación directa
+    // Formato de descarga directa de Google Drive
     finalUrl = `https://docs.google.com/uc?export=download&id=${fileId}`;
-    isGoogleDrive = true;
   }
   
-  // Si es Google Drive o parece un enlace externo propenso a CORS, usamos un proxy.
-  // allorigins es un proxy gratuito y fiable para este tipo de herramientas.
-  if (isGoogleDrive || finalUrl.startsWith('http')) {
-    return `https://api.allorigins.win/raw?url=${encodeURIComponent(finalUrl)}`;
+  // Usamos corsproxy.io que es más robusto frente a errores 522
+  // No requiere API key y maneja bien los redireccionamientos de Google
+  if (finalUrl.startsWith('http')) {
+    return `https://corsproxy.io/?${encodeURIComponent(finalUrl)}`;
   }
   
   return finalUrl;
