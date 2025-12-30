@@ -21,7 +21,8 @@ import {
   Type as TypeIcon,
   ListOrdered,
   RotateCcw,
-  ShieldAlert
+  ShieldAlert,
+  Check
 } from 'lucide-react';
 
 type SortCriteria = 'original' | 'fecha' | 'titulo';
@@ -39,6 +40,7 @@ const App: React.FC = () => {
   
   const [downloadedBuffers, setDownloadedBuffers] = useState<Record<string, ArrayBuffer>>({});
   const [subSelection, setSubSelection] = useState<Record<string, { titulo: boolean, analitico: boolean }>>({});
+  const [excludedFileIds, setExcludedFileIds] = useState<Set<string>>(new Set());
   
   const [sortCriteria, setSortCriteria] = useState<SortCriteria>('original');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
@@ -77,16 +79,16 @@ const App: React.FC = () => {
     return Array.from(new Set(cats)).sort();
   }, [entries]);
 
-  const selectAll = () => {
+  const selectAllCategories = () => {
     if (selectedCategories.length === categories.length) {
       setSelectedCategories([]);
     } else {
       setSelectedCategories([...categories]);
     }
-    // Resetear estados de procesamiento al cambiar selección masiva
     setDownloadedBuffers({});
     setProcessingList([]);
     setMergedPdfUrl(null);
+    setExcludedFileIds(new Set());
   };
 
   const sortedAndFilteredEntries = useMemo(() => {
@@ -125,6 +127,26 @@ const App: React.FC = () => {
     });
     return list;
   }, [sortedAndFilteredEntries, subSelection]);
+
+  const toggleFileSelection = (id: string) => {
+    setExcludedFileIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setMergedPdfUrl(null);
+  };
+
+  const selectAllFiles = () => {
+    if (excludedFileIds.size > 0) {
+      setExcludedFileIds(new Set());
+    } else {
+      const allIds = filesToDownload.map(f => f.id);
+      setExcludedFileIds(new Set(allIds));
+    }
+    setMergedPdfUrl(null);
+  };
 
   const downloadSingleFile = async (file: { url: string, label: string, id: string }, index: number, useSecondary = false) => {
     const directUrl = getDirectDownloadUrl(file.url);
@@ -188,6 +210,8 @@ const App: React.FC = () => {
 
     for (let i = 0; i < filesToDownload.length; i++) {
       const file = filesToDownload[i];
+      if (excludedFileIds.has(file.id)) continue;
+
       const status = currentList[i].status;
       if (status === 'success') continue;
       if (onlyFailed && status !== 'error' && status !== 'pending') continue;
@@ -201,7 +225,11 @@ const App: React.FC = () => {
   const handleFinalMerge = async () => {
     setAppState(AppState.PROCESSING_PDFS);
     try {
-      const pdfBuffers = filesToDownload.map(f => downloadedBuffers[f.url]).filter(Boolean) as ArrayBuffer[];
+      const pdfBuffers = filesToDownload
+        .filter(f => !excludedFileIds.has(f.id))
+        .map(f => downloadedBuffers[f.url])
+        .filter(Boolean) as ArrayBuffer[];
+        
       if (pdfBuffers.length === 0) throw new Error('No hay archivos para unir.');
       const merged = await mergePDFs(pdfBuffers);
       setMergedPdfUrl(URL.createObjectURL(new Blob([merged], { type: 'application/pdf' })));
@@ -212,8 +240,10 @@ const App: React.FC = () => {
     }
   };
 
-  const hasErrors = processingList.some(p => p.status === 'error');
-  const allSuccess = filesToDownload.length > 0 && filesToDownload.every(f => downloadedBuffers[f.url]);
+  const selectedFilesCount = filesToDownload.filter(f => !excludedFileIds.has(f.id)).length;
+  const hasErrors = processingList.some((p, i) => p.status === 'error' && !excludedFileIds.has(filesToDownload[i].id));
+  const allSelectedSuccess = filesToDownload.length > 0 && 
+    filesToDownload.every(f => excludedFileIds.has(f.id) || downloadedBuffers[f.url]);
 
   return (
     <div className="min-h-screen bg-slate-50 py-10 px-4 font-sans text-slate-900">
@@ -243,7 +273,7 @@ const App: React.FC = () => {
               ) : (
                 <div className="space-y-3">
                   <button 
-                    onClick={selectAll}
+                    onClick={selectAllCategories}
                     className="w-full flex items-center justify-between px-3 py-2 bg-slate-50 hover:bg-slate-100 rounded-xl text-xs font-bold text-slate-600 transition-all border border-slate-200"
                   >
                     <span>{selectedCategories.length === categories.length ? 'DESMARCAR TODAS' : 'SELECCIONAR TODAS'}</span>
@@ -255,7 +285,7 @@ const App: React.FC = () => {
                       <label key={cat} className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${selectedCategories.includes(cat) ? 'bg-indigo-50 border-indigo-200 text-indigo-700' : 'bg-white border-transparent hover:bg-slate-50'}`}>
                         <input type="checkbox" className="hidden" checked={selectedCategories.includes(cat)} onChange={() => {
                           setSelectedCategories(prev => prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]);
-                          setDownloadedBuffers({}); setProcessingList([]); setMergedPdfUrl(null);
+                          setDownloadedBuffers({}); setProcessingList([]); setMergedPdfUrl(null); setExcludedFileIds(new Set());
                         }} />
                         <div className={`w-5 h-5 rounded flex items-center justify-center border transition-all ${selectedCategories.includes(cat) ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 bg-white'}`}>
                           {selectedCategories.includes(cat) && <CheckSquare size={14} />}
@@ -268,14 +298,14 @@ const App: React.FC = () => {
               )}
             </section>
 
-            {filesToDownload.length > 0 && (
+            {selectedFilesCount > 0 && (
               <div className="space-y-3">
                 <button onClick={() => handleProcessAll(hasErrors)} disabled={appState === AppState.PROCESSING_PDFS} className="w-full py-4 bg-indigo-600 text-white font-bold rounded-2xl hover:bg-indigo-500 shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98]">
                   {appState === AppState.PROCESSING_PDFS ? <Loader2 size={20} className="animate-spin" /> : hasErrors ? <RotateCcw size={20} /> : <Download size={20} />}
-                  {hasErrors ? 'Reintentar Fallidos' : 'Iniciar Descargas'}
+                  {hasErrors ? 'Reintentar Fallidos' : `Descargar ${selectedFilesCount} archivos`}
                 </button>
 
-                {allSuccess && (
+                {allSelectedSuccess && selectedFilesCount > 0 && (
                   <button onClick={handleFinalMerge} className="w-full py-4 bg-slate-900 text-white font-bold rounded-2xl hover:bg-slate-800 shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98]">
                     <Layers size={20} /> Generar PDF Final
                   </button>
@@ -313,19 +343,30 @@ const App: React.FC = () => {
                     <TypeIcon size={14} /> TÍTULO
                   </button>
                 </div>
-                <div className="flex bg-white rounded-lg border border-slate-200 p-1 shadow-sm">
-                   <button 
-                    onClick={() => setSortDirection('asc')} 
-                    className={`p-1.5 rounded transition-colors ${sortDirection === 'asc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
-                   >
-                    <SortAsc size={16}/>
-                   </button>
-                   <button 
-                    onClick={() => setSortDirection('desc')} 
-                    className={`p-1.5 rounded transition-colors ${sortDirection === 'desc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
-                   >
-                    <SortDesc size={16}/>
-                   </button>
+
+                <div className="flex gap-2 items-center">
+                  <button 
+                    onClick={selectAllFiles}
+                    title={excludedFileIds.size > 0 ? "Seleccionar todos los archivos" : "Desmarcar todos los archivos"}
+                    className="p-1.5 bg-white border border-slate-200 rounded-lg text-slate-500 hover:text-indigo-600 hover:border-indigo-300 transition-all shadow-sm"
+                  >
+                    {excludedFileIds.size > 0 ? <Square size={16} /> : <CheckSquare size={16} className="text-indigo-600" />}
+                  </button>
+                  <div className="w-px h-6 bg-slate-200 mx-1"></div>
+                  <div className="flex bg-white rounded-lg border border-slate-200 p-1 shadow-sm">
+                    <button 
+                      onClick={() => setSortDirection('asc')} 
+                      className={`p-1.5 rounded transition-colors ${sortDirection === 'asc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
+                    >
+                      <SortAsc size={16}/>
+                    </button>
+                    <button 
+                      onClick={() => setSortDirection('desc')} 
+                      className={`p-1.5 rounded transition-colors ${sortDirection === 'desc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
+                    >
+                      <SortDesc size={16}/>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -333,32 +374,62 @@ const App: React.FC = () => {
                 {filesToDownload.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-slate-300 py-20">
                     <FileSearch size={64} strokeWidth={1} className="mb-4 text-slate-200" />
-                    <p className="font-medium">Selecciona categorías para empezar</p>
+                    <p className="font-medium">Selecciona categorías para ver los archivos</p>
                   </div>
                 ) : (
                   <div className="space-y-2">
                     {filesToDownload.map((file, idx) => {
                       const proc = processingList[idx];
-                      const status = downloadedBuffers[file.url] ? 'success' : (proc?.status || 'pending');
+                      const isDownloaded = !!downloadedBuffers[file.url];
+                      const status = isDownloaded ? 'success' : (proc?.status || 'pending');
+                      const isExcluded = excludedFileIds.has(file.id);
+                      
                       return (
-                        <div key={file.id} className={`p-4 rounded-xl border flex items-center justify-between transition-all ${status === 'success' ? 'bg-emerald-50/50 border-emerald-100' : status === 'error' ? 'bg-red-50 border-red-100' : 'bg-white border-slate-100 shadow-sm'}`}>
+                        <div 
+                          key={file.id} 
+                          onClick={() => appState !== AppState.PROCESSING_PDFS && toggleFileSelection(file.id)}
+                          className={`p-4 rounded-xl border flex items-center justify-between transition-all group ${
+                            isExcluded 
+                              ? 'opacity-40 grayscale-[0.5] border-slate-200 bg-slate-50' 
+                              : status === 'success' 
+                                ? 'bg-emerald-50/50 border-emerald-100' 
+                                : status === 'error' 
+                                  ? 'bg-red-50 border-red-100' 
+                                  : 'bg-white border-slate-100 shadow-sm hover:border-indigo-200'
+                          } ${appState !== AppState.PROCESSING_PDFS ? 'cursor-pointer' : 'cursor-default'}`}
+                        >
                           <div className="flex items-center gap-4 overflow-hidden">
-                            <div className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${status === 'success' ? 'bg-emerald-600 text-white' : status === 'error' ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-400'}`}>
+                            <div className={`w-5 h-5 rounded border flex items-center justify-center transition-all ${
+                              isExcluded ? 'border-slate-300 bg-white' : 'bg-indigo-600 border-indigo-600 text-white'
+                            }`}>
+                              {!isExcluded && <Check size={14} strokeWidth={3} />}
+                            </div>
+                            
+                            <div className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
+                              isExcluded ? 'bg-slate-200 text-slate-400' : status === 'success' ? 'bg-emerald-600 text-white' : status === 'error' ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-400'
+                            }`}>
                               {idx + 1}
                             </div>
+                            
                             <div className="truncate">
-                              <p className="text-sm font-bold text-slate-700 truncate">{file.label}</p>
-                              <p className={`text-[10px] font-bold uppercase ${status === 'success' ? 'text-emerald-600' : status === 'error' ? 'text-red-600' : 'text-slate-400'}`}>
-                                {status === 'downloading' ? 'Descargando...' : status === 'success' ? 'Listo' : status === 'error' ? proc?.error : 'Pendiente'}
+                              <p className={`text-sm font-bold truncate transition-colors ${isExcluded ? 'text-slate-400' : 'text-slate-700'}`}>{file.label}</p>
+                              <p className={`text-[10px] font-bold uppercase ${isExcluded ? 'text-slate-400' : status === 'success' ? 'text-emerald-600' : status === 'error' ? 'text-red-600' : 'text-slate-400'}`}>
+                                {isExcluded ? 'Excluido' : status === 'downloading' ? 'Descargando...' : status === 'success' ? 'Listo' : status === 'error' ? proc?.error : 'Pendiente'}
                               </p>
                             </div>
                           </div>
-                          {status === 'error' && (
-                            <button onClick={() => downloadSingleFile(file, idx)} className="p-2 text-red-600 hover:bg-red-100 rounded-lg transition-colors">
-                              <RotateCcw size={16} />
-                            </button>
-                          )}
-                          {status === 'success' && <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />}
+
+                          <div className="flex items-center gap-2">
+                            {status === 'error' && !isExcluded && (
+                              <button 
+                                onClick={(e) => { e.stopPropagation(); downloadSingleFile(file, idx); }} 
+                                className="p-2 text-red-600 hover:bg-red-100 rounded-lg transition-colors"
+                              >
+                                <RotateCcw size={16} />
+                              </button>
+                            )}
+                            {status === 'success' && !isExcluded && <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />}
+                          </div>
                         </div>
                       );
                     })}
