@@ -246,14 +246,13 @@ const App: React.FC = () => {
     filesToDownload.every(f => excludedFileIds.has(f.id) || downloadedBuffers[f.url]);
 
   return (
-    <div className="min-h-screen bg-slate-50 py-10 px-4 font-sans text-slate-900">
-      <div className="max-w-5xl mx-auto">
+    <div className="min-h-screen bg-slate-50 py-10 px-4 font-sans text-slate-900 flex flex-col">
+      <div className="max-w-5xl mx-auto flex-grow w-full">
         <header className="text-center mb-10">
           <div className="inline-flex p-3 bg-indigo-600 rounded-2xl shadow-lg mb-4 text-white">
             <Layers size={32} />
           </div>
           <h1 className="text-4xl font-black text-slate-900 tracking-tight">CV PDF Unificador</h1>
-          <p className="text-slate-500 mt-2">Descarga y une certificados de Google Drive de forma automática</p>
         </header>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -450,6 +449,13 @@ const App: React.FC = () => {
           </main>
         </div>
       </div>
+
+      <footer className="mt-12 mb-6 text-center">
+        <p className="text-slate-400 text-sm font-medium">
+          Desarrollado por <span className="text-indigo-600 font-bold">S.Segura-2026</span> con ❤️ para <span className="text-indigo-600 font-bold">Cintia</span>
+        </p>
+      </footer>
+
       <style>{`
         .custom-scrollbar::-webkit-scrollbar { width: 4px; }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
