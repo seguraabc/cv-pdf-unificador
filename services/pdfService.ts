@@ -22,26 +22,37 @@ export async function mergePDFs(pdfBuffers: ArrayBuffer[]): Promise<Uint8Array> 
 }
 
 /**
- * Normalizes Google Drive links to direct download links and wraps them in a reliable CORS proxy.
+ * Normalizes Google Drive links to direct download links.
+ * Returns the raw download URL without proxy (the proxy is added in the App component).
  */
-export function normalizeDownloadUrl(url: string): string {
+export function getDirectDownloadUrl(url: string): string {
   if (!url) return '';
   
   let finalUrl = url.trim();
   
-  // Soporte para diversos formatos de Google Drive
-  const driveMatch = url.match(/(?:\/d\/|id=)([\w-]+)/);
-  if (driveMatch && (url.includes('drive.google.com') || url.includes('docs.google.com'))) {
-    const fileId = driveMatch[1];
-    // Formato de descarga directa de Google Drive
-    finalUrl = `https://docs.google.com/uc?export=download&id=${fileId}`;
-  }
+  // Regex para IDs de Google Drive
+  const driveIdRegex = /[-\w]{25,}/;
+  const match = url.match(driveIdRegex);
   
-  // Usamos corsproxy.io que es más robusto frente a errores 522
-  // No requiere API key y maneja bien los redireccionamientos de Google
-  if (finalUrl.startsWith('http')) {
-    return `https://corsproxy.io/?${encodeURIComponent(finalUrl)}`;
+  if (match && (url.includes('drive.google.com') || url.includes('docs.google.com'))) {
+    const fileId = match[0];
+    // Endpoint optimizado para descargas directas
+    return `https://drive.google.com/uc?id=${fileId}&export=download&confirm=t`;
   }
   
   return finalUrl;
+}
+
+/**
+ * Wraps a URL with a proxy.
+ */
+export function wrapWithProxy(url: string, proxyType: 'primary' | 'secondary' = 'primary'): string {
+  const encodedUrl = encodeURIComponent(url);
+  if (proxyType === 'primary') {
+    // Proxy estable y rápido
+    return `https://corsproxy.io/?${encodedUrl}`;
+  } else {
+    // Proxy de respaldo (AllOrigins) que maneja mejor redirecciones complejas
+    return `https://api.allorigins.win/raw?url=${encodedUrl}`;
+  }
 }
