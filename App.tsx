@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useMemo } from 'react';
 import { fetchCVData } from './services/csvService';
 import { mergePDFs, getDirectDownloadUrl, wrapWithProxy } from './services/pdfService';
@@ -45,6 +44,15 @@ const App: React.FC = () => {
   const [sortCriteria, setSortCriteria] = useState<SortCriteria>('original');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 
+  // Limpieza de memoria al desmontar el componente o cambiar el PDF generado
+  useEffect(() => {
+    return () => {
+      if (mergedPdfUrl) {
+        URL.revokeObjectURL(mergedPdfUrl);
+      }
+    };
+  }, [mergedPdfUrl]);
+
   const getDynamicFileName = () => {
     const now = new Date();
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -66,8 +74,9 @@ const App: React.FC = () => {
       });
       setSubSelection(initialSub);
       setAppState(AppState.READY);
-    } catch (err: any) {
-      setError(err.message || 'Error al conectar con el CSV.');
+    } catch (err: unknown) {
+      const errorMessage = err instanceof Error ? err.message : 'Error al conectar con el CSV.';
+      setError(errorMessage);
       setAppState(AppState.ERROR);
     }
   };
@@ -87,7 +96,12 @@ const App: React.FC = () => {
     }
     setDownloadedBuffers({});
     setProcessingList([]);
-    setMergedPdfUrl(null);
+
+    if (mergedPdfUrl) {
+      URL.revokeObjectURL(mergedPdfUrl);
+      setMergedPdfUrl(null);
+    }
+
     setExcludedFileIds(new Set());
   };
 
@@ -135,7 +149,11 @@ const App: React.FC = () => {
       else next.add(id);
       return next;
     });
-    setMergedPdfUrl(null);
+
+    if (mergedPdfUrl) {
+      URL.revokeObjectURL(mergedPdfUrl);
+      setMergedPdfUrl(null);
+    }
   };
 
   const selectAllFiles = () => {
@@ -145,7 +163,11 @@ const App: React.FC = () => {
       const allIds = filesToDownload.map(f => f.id);
       setExcludedFileIds(new Set(allIds));
     }
-    setMergedPdfUrl(null);
+
+    if (mergedPdfUrl) {
+      URL.revokeObjectURL(mergedPdfUrl);
+      setMergedPdfUrl(null);
+    }
   };
 
   const downloadSingleFile = async (file: { url: string, label: string, id: string }, index: number, useSecondary = false) => {
@@ -185,8 +207,8 @@ const App: React.FC = () => {
         return newList;
       });
       return true;
-    } catch (err: any) {
-      let msg = err.message;
+    } catch (err: unknown) {
+      let msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('fetch')) msg = "Error de Red (Proxy bloqueado)";
       setProcessingList(prev => {
         const newList = [...prev];
@@ -199,7 +221,12 @@ const App: React.FC = () => {
 
   const handleProcessAll = async (onlyFailed = false) => {
     setAppState(AppState.PROCESSING_PDFS);
-    setMergedPdfUrl(null);
+
+    if (mergedPdfUrl) {
+      URL.revokeObjectURL(mergedPdfUrl);
+      setMergedPdfUrl(null);
+    }
+
     setError(null);
 
     const currentList = onlyFailed && processingList.length > 0 ? processingList : filesToDownload.map(f => ({
@@ -232,9 +259,14 @@ const App: React.FC = () => {
 
       if (pdfBuffers.length === 0) throw new Error('No hay archivos para unir.');
       const merged = await mergePDFs(pdfBuffers);
+
+      // Limpieza de objeto URL anterior antes de crear uno nuevo
+      if (mergedPdfUrl) {
+        URL.revokeObjectURL(mergedPdfUrl);
+      }
       setMergedPdfUrl(URL.createObjectURL(new Blob([merged], { type: 'application/pdf' })));
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error desconocido al unir PDFs');
     } finally {
       setAppState(AppState.READY);
     }
@@ -284,7 +316,9 @@ const App: React.FC = () => {
                       <label key={cat} className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${selectedCategories.includes(cat) ? 'bg-indigo-50 border-indigo-200 text-indigo-700' : 'bg-white border-transparent hover:bg-slate-50'}`}>
                         <input type="checkbox" className="hidden" checked={selectedCategories.includes(cat)} onChange={() => {
                           setSelectedCategories(prev => prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]);
-                          setDownloadedBuffers({}); setProcessingList([]); setMergedPdfUrl(null); setExcludedFileIds(new Set());
+                          setDownloadedBuffers({}); setProcessingList([]);
+                          if (mergedPdfUrl) { URL.revokeObjectURL(mergedPdfUrl); setMergedPdfUrl(null); }
+                          setExcludedFileIds(new Set());
                         }} />
                         <div className={`w-5 h-5 rounded flex items-center justify-center border transition-all ${selectedCategories.includes(cat) ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 bg-white'}`}>
                           {selectedCategories.includes(cat) && <CheckSquare size={14} />}
@@ -388,12 +422,12 @@ const App: React.FC = () => {
                           key={file.id}
                           onClick={() => appState !== AppState.PROCESSING_PDFS && toggleFileSelection(file.id)}
                           className={`p-4 rounded-xl border flex items-center justify-between transition-all group ${isExcluded
-                              ? 'opacity-40 grayscale-[0.5] border-slate-200 bg-slate-50'
-                              : status === 'success'
-                                ? 'bg-emerald-50/50 border-emerald-100'
-                                : status === 'error'
-                                  ? 'bg-red-50 border-red-100'
-                                  : 'bg-white border-slate-100 shadow-sm hover:border-indigo-200'
+                            ? 'opacity-40 grayscale-[0.5] border-slate-200 bg-slate-50'
+                            : status === 'success'
+                              ? 'bg-emerald-50/50 border-emerald-100'
+                              : status === 'error'
+                                ? 'bg-red-50 border-red-100'
+                                : 'bg-white border-slate-100 shadow-sm hover:border-indigo-200'
                             } ${appState !== AppState.PROCESSING_PDFS ? 'cursor-pointer' : 'cursor-default'}`}
                         >
                           <div className="flex items-center gap-4 overflow-hidden">
@@ -449,7 +483,7 @@ const App: React.FC = () => {
 
       <footer className="mt-12 mb-6 text-center">
         <p className="text-slate-400 text-sm font-medium">
-          Desarrollado por <span className="text-indigo-600 font-bold">S.Segura-2026</span> con ❤️ para <span className="text-indigo-600 font-bold">Cintia </span>
+          Desarrollado por <span className="text-indigo-600 font-bold">S.Segura-2026</span> con ❤️ para <span className="text-indigo-600 font-bold">Cintia</span>
         </p>
       </footer>
 

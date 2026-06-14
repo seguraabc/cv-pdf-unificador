@@ -1,4 +1,3 @@
-
 import { PDFDocument } from 'pdf-lib';
 
 /**
@@ -10,11 +9,13 @@ export async function mergePDFs(pdfBuffers: ArrayBuffer[]): Promise<Uint8Array> 
 
   for (const pdfBuffer of pdfBuffers) {
     try {
-      const pdf = await PDFDocument.load(pdfBuffer);
+      // Se añade ignoreEncryption para evitar que falle con PDFs en modo "solo lectura"
+      const pdf = await PDFDocument.load(pdfBuffer, { ignoreEncryption: true });
       const copiedPages = await mergedPdf.copyPages(pdf, pdf.getPageIndices());
       copiedPages.forEach((page) => mergedPdf.addPage(page));
     } catch (error) {
-      console.error("Error processing a specific PDF buffer:", error);
+      console.error("Error al procesar un buffer de PDF específico:", error);
+      // Falla silenciosa intencional: si un PDF está corrupto, se salta para no arruinar el documento final.
     }
   }
 
@@ -27,19 +28,19 @@ export async function mergePDFs(pdfBuffers: ArrayBuffer[]): Promise<Uint8Array> 
  */
 export function getDirectDownloadUrl(url: string): string {
   if (!url) return '';
-  
+
   let finalUrl = url.trim();
-  
+
   // Regex para IDs de Google Drive
   const driveIdRegex = /[-\w]{25,}/;
   const match = url.match(driveIdRegex);
-  
+
   if (match && (url.includes('drive.google.com') || url.includes('docs.google.com'))) {
     const fileId = match[0];
     // Endpoint optimizado para descargas directas
     return `https://drive.google.com/uc?id=${fileId}&export=download&confirm=t`;
   }
-  
+
   return finalUrl;
 }
 

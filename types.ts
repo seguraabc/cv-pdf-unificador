@@ -1,4 +1,3 @@
-
 export interface CVEntry {
   id: string;
   CATEGORIA: string;

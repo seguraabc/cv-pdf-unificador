@@ -1,5 +1,4 @@
-
-import Papa from 'papaparse';
+import Papa, { ParseError } from 'papaparse';
 import { CVEntry } from '../types';
 
 const BASE_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQs1jUUzou6ABKQkKG92t8yPkNgNk4mDsX6KkWQnWlt_0ooReTz1ZDjXGeJMBgiuRvqfU5V2qIyJE5l/pub?output=csv';
@@ -17,30 +16,30 @@ function normalizeString(str: string): string {
 
 export async function fetchCVData(): Promise<CVEntry[]> {
   const urlWithCacheBuster = `${BASE_URL}&t=${Date.now()}`;
-  
+
   try {
     const response = await fetch(urlWithCacheBuster);
     if (!response.ok) {
       throw new Error(`Error de red: ${response.status}. Verifique la publicación del CSV.`);
     }
-    
+
     const csvText = await response.text();
-    
+
     return new Promise((resolve, reject) => {
-      Papa.parse(csvText, {
+      Papa.parse<Record<string, string>>(csvText, {
         header: true,
         skipEmptyLines: true,
         transformHeader: (header) => normalizeString(header),
         complete: (results) => {
-          const data = results.data.map((row: any, index: number) => {
+          const data = results.data.map((row, index) => {
             const categoria = row['CATEGORIA'] || row['CATEGORÍA'] || 'Sin Categoría';
             const titulo = row['TITULO'] || row['TÍTULO'] || row['NOMBRE'] || 'Sin Título';
             const fecha = row['ANO'] || row['AÑO'] || '';
-            
+
             return {
               id: `${normalizeString(categoria)}-${normalizeString(titulo)}-${fecha}-${index}`,
               CATEGORIA: categoria,
-              "LINK A COMPROBANTE": row['COMPROBANTE'] || row['LINK A COMPROBANTE'] || row['TITULO'] || '', // El 'Título' suele estar en Comprobante
+              "LINK A COMPROBANTE": row['COMPROBANTE'] || row['LINK A COMPROBANTE'] || '',
               "LINK ANALITICO": row['ANALITICO'] || row['ANALÍTICO'] || '',
               TITULO: titulo,
               FECHA: fecha
@@ -49,7 +48,7 @@ export async function fetchCVData(): Promise<CVEntry[]> {
 
           resolve(data as CVEntry[]);
         },
-        error: (error: any) => {
+        error: (error: ParseError) => {
           reject(new Error(`Error al procesar el CSV: ${error.message}`));
         }
       });
