@@ -264,7 +264,9 @@ const App: React.FC = () => {
       if (mergedPdfUrl) {
         URL.revokeObjectURL(mergedPdfUrl);
       }
-      setMergedPdfUrl(URL.createObjectURL(new Blob([merged], { type: 'application/pdf' })));
+
+      // Casteo explícito a any para evitar conflicto entre Uint8Array y BlobPart en modo estricto
+      setMergedPdfUrl(URL.createObjectURL(new Blob([merged as any], { type: 'application/pdf' })));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Error desconocido al unir PDFs');
     } finally {

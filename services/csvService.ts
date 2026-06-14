@@ -1,4 +1,4 @@
-import Papa, { ParseError } from 'papaparse';
+import Papa from 'papaparse';
 import { CVEntry } from '../types';
 
 const BASE_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQs1jUUzou6ABKQkKG92t8yPkNgNk4mDsX6KkWQnWlt_0ooReTz1ZDjXGeJMBgiuRvqfU5V2qIyJE5l/pub?output=csv';
@@ -48,7 +48,7 @@ export async function fetchCVData(): Promise<CVEntry[]> {
 
           resolve(data as CVEntry[]);
         },
-        error: (error: ParseError) => {
+        error: (error: Error) => {
           reject(new Error(`Error al procesar el CSV: ${error.message}`));
         }
       });
