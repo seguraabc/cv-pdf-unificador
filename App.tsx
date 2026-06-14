@@ -44,7 +44,6 @@ const App: React.FC = () => {
   const [sortCriteria, setSortCriteria] = useState<SortCriteria>('original');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 
-  // Limpieza de memoria al desmontar el componente o cambiar el PDF generado
   useEffect(() => {
     return () => {
       if (mergedPdfUrl) {
@@ -170,9 +169,9 @@ const App: React.FC = () => {
     }
   };
 
-  const downloadSingleFile = async (file: { url: string, label: string, id: string }, index: number, useSecondary = false) => {
+  const downloadSingleFile = async (file: { url: string, label: string, id: string }, index: number) => {
     const directUrl = getDirectDownloadUrl(file.url);
-    const proxiedUrl = wrapWithProxy(directUrl, useSecondary ? 'secondary' : 'primary');
+    const proxiedUrl = wrapWithProxy(directUrl);
 
     setProcessingList(prev => {
       const newList = [...prev];
@@ -184,11 +183,7 @@ const App: React.FC = () => {
       const response = await fetch(proxiedUrl);
 
       if (!response.ok) {
-        if (!useSecondary) {
-          console.warn("Primary proxy failed, trying secondary...");
-          return await downloadSingleFile(file, index, true);
-        }
-        throw new Error(response.status === 403 ? "Acceso Privado / 403" : `Error ${response.status}`);
+        throw new Error(`Error HTTP: ${response.status}`);
       }
 
       const buffer = await response.arrayBuffer();
@@ -196,8 +191,7 @@ const App: React.FC = () => {
       const isPdf = header[0] === 0x25 && header[1] === 0x50 && header[2] === 0x44 && header[3] === 0x46;
 
       if (!isPdf) {
-        if (!useSecondary) return await downloadSingleFile(file, index, true);
-        throw new Error('No es un PDF (¿Página de inicio de sesión?)');
+        throw new Error('Archivo devuelto no es PDF (Posible página de Google Docs)');
       }
 
       setDownloadedBuffers(prev => ({ ...prev, [file.url]: buffer }));
@@ -209,7 +203,6 @@ const App: React.FC = () => {
       return true;
     } catch (err: unknown) {
       let msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('fetch')) msg = "Error de Red (Proxy bloqueado)";
       setProcessingList(prev => {
         const newList = [...prev];
         if (newList[index]) { newList[index].status = 'error'; newList[index].error = msg; }
@@ -260,12 +253,10 @@ const App: React.FC = () => {
       if (pdfBuffers.length === 0) throw new Error('No hay archivos para unir.');
       const merged = await mergePDFs(pdfBuffers);
 
-      // Limpieza de objeto URL anterior antes de crear uno nuevo
       if (mergedPdfUrl) {
         URL.revokeObjectURL(mergedPdfUrl);
       }
 
-      // Casteo explícito a any para evitar conflicto entre Uint8Array y BlobPart en modo estricto
       setMergedPdfUrl(URL.createObjectURL(new Blob([merged as any], { type: 'application/pdf' })));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Error desconocido al unir PDFs');
