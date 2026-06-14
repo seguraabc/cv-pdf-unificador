@@ -3,12 +3,12 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { fetchCVData } from './services/csvService';
 import { mergePDFs, getDirectDownloadUrl, wrapWithProxy } from './services/pdfService';
 import { CVEntry, AppState, ProcessingStatus } from './types';
-import { 
-  Download, 
-  Layers, 
-  AlertCircle, 
-  CheckCircle2, 
-  Loader2, 
+import {
+  Download,
+  Layers,
+  AlertCircle,
+  CheckCircle2,
+  Loader2,
   FileSearch,
   Database,
   RefreshCw,
@@ -37,11 +37,11 @@ const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [processingList, setProcessingList] = useState<ProcessingStatus[]>([]);
   const [mergedPdfUrl, setMergedPdfUrl] = useState<string | null>(null);
-  
+
   const [downloadedBuffers, setDownloadedBuffers] = useState<Record<string, ArrayBuffer>>({});
   const [subSelection, setSubSelection] = useState<Record<string, { titulo: boolean, analitico: boolean }>>({});
   const [excludedFileIds, setExcludedFileIds] = useState<Set<string>>(new Set());
-  
+
   const [sortCriteria, setSortCriteria] = useState<SortCriteria>('original');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 
@@ -93,9 +93,9 @@ const App: React.FC = () => {
 
   const sortedAndFilteredEntries = useMemo(() => {
     if (selectedCategories.length === 0) return [];
-    
+
     let result = entries.filter(e => selectedCategories.includes(e.CATEGORIA));
-    
+
     const sorted = [...result].sort((a, b) => {
       let comparison = 0;
       if (sortCriteria === 'fecha') {
@@ -109,7 +109,7 @@ const App: React.FC = () => {
       }
       return sortDirection === 'asc' ? comparison : -comparison;
     });
-    
+
     return sorted;
   }, [selectedCategories, entries, sortCriteria, sortDirection]);
 
@@ -151,7 +151,7 @@ const App: React.FC = () => {
   const downloadSingleFile = async (file: { url: string, label: string, id: string }, index: number, useSecondary = false) => {
     const directUrl = getDirectDownloadUrl(file.url);
     const proxiedUrl = wrapWithProxy(directUrl, useSecondary ? 'secondary' : 'primary');
-    
+
     setProcessingList(prev => {
       const newList = [...prev];
       if (newList[index]) newList[index].status = 'downloading';
@@ -160,7 +160,7 @@ const App: React.FC = () => {
 
     try {
       const response = await fetch(proxiedUrl);
-      
+
       if (!response.ok) {
         if (!useSecondary) {
           console.warn("Primary proxy failed, trying secondary...");
@@ -168,11 +168,11 @@ const App: React.FC = () => {
         }
         throw new Error(response.status === 403 ? "Acceso Privado / 403" : `Error ${response.status}`);
       }
-      
+
       const buffer = await response.arrayBuffer();
       const header = new Uint8Array(buffer.slice(0, 4));
       const isPdf = header[0] === 0x25 && header[1] === 0x50 && header[2] === 0x44 && header[3] === 0x46;
-      
+
       if (!isPdf) {
         if (!useSecondary) return await downloadSingleFile(file, index, true);
         throw new Error('No es un PDF (¿Página de inicio de sesión?)');
@@ -202,10 +202,10 @@ const App: React.FC = () => {
     setMergedPdfUrl(null);
     setError(null);
 
-    const currentList = onlyFailed && processingList.length > 0 ? processingList : filesToDownload.map(f => ({ 
+    const currentList = onlyFailed && processingList.length > 0 ? processingList : filesToDownload.map(f => ({
       url: f.url, titulo: f.label, status: downloadedBuffers[f.url] ? 'success' as const : 'pending' as const
     }));
-    
+
     setProcessingList(currentList);
 
     for (let i = 0; i < filesToDownload.length; i++) {
@@ -229,7 +229,7 @@ const App: React.FC = () => {
         .filter(f => !excludedFileIds.has(f.id))
         .map(f => downloadedBuffers[f.url])
         .filter(Boolean) as ArrayBuffer[];
-        
+
       if (pdfBuffers.length === 0) throw new Error('No hay archivos para unir.');
       const merged = await mergePDFs(pdfBuffers);
       setMergedPdfUrl(URL.createObjectURL(new Blob([merged], { type: 'application/pdf' })));
@@ -242,7 +242,7 @@ const App: React.FC = () => {
 
   const selectedFilesCount = filesToDownload.filter(f => !excludedFileIds.has(f.id)).length;
   const hasErrors = processingList.some((p, i) => p.status === 'error' && !excludedFileIds.has(filesToDownload[i].id));
-  const allSelectedSuccess = filesToDownload.length > 0 && 
+  const allSelectedSuccess = filesToDownload.length > 0 &&
     filesToDownload.every(f => excludedFileIds.has(f.id) || downloadedBuffers[f.url]);
 
   return (
@@ -271,12 +271,12 @@ const App: React.FC = () => {
                 <div className="py-10 text-center"><Loader2 className="mx-auto animate-spin text-indigo-500 mb-2" /></div>
               ) : (
                 <div className="space-y-3">
-                  <button 
+                  <button
                     onClick={selectAllCategories}
                     className="w-full flex items-center justify-between px-3 py-2 bg-slate-50 hover:bg-slate-100 rounded-xl text-xs font-bold text-slate-600 transition-all border border-slate-200"
                   >
                     <span>{selectedCategories.length === categories.length ? 'DESMARCAR TODAS' : 'SELECCIONAR TODAS'}</span>
-                    {selectedCategories.length === categories.length ? <CheckSquare size={16} className="text-indigo-600"/> : <Square size={16} className="text-slate-400"/>}
+                    {selectedCategories.length === categories.length ? <CheckSquare size={16} className="text-indigo-600" /> : <Square size={16} className="text-slate-400" />}
                   </button>
 
                   <div className="max-h-[350px] overflow-y-auto pr-2 custom-scrollbar space-y-1">
@@ -323,20 +323,20 @@ const App: React.FC = () => {
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm min-h-[500px] flex flex-col overflow-hidden">
               <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-4 justify-between items-center">
                 <div className="flex gap-2">
-                  <button 
-                    onClick={() => setSortCriteria('original')} 
+                  <button
+                    onClick={() => setSortCriteria('original')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${sortCriteria === 'original' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
                   >
                     <ListOrdered size={14} /> ORDEN CSV
                   </button>
-                  <button 
-                    onClick={() => setSortCriteria('fecha')} 
+                  <button
+                    onClick={() => setSortCriteria('fecha')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${sortCriteria === 'fecha' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
                   >
                     <Calendar size={14} /> AÑO
                   </button>
-                  <button 
-                    onClick={() => setSortCriteria('titulo')} 
+                  <button
+                    onClick={() => setSortCriteria('titulo')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${sortCriteria === 'titulo' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
                   >
                     <TypeIcon size={14} /> TÍTULO
@@ -344,7 +344,7 @@ const App: React.FC = () => {
                 </div>
 
                 <div className="flex gap-2 items-center">
-                  <button 
+                  <button
                     onClick={selectAllFiles}
                     title={excludedFileIds.size > 0 ? "Seleccionar todos los archivos" : "Desmarcar todos los archivos"}
                     className="p-1.5 bg-white border border-slate-200 rounded-lg text-slate-500 hover:text-indigo-600 hover:border-indigo-300 transition-all shadow-sm"
@@ -353,17 +353,17 @@ const App: React.FC = () => {
                   </button>
                   <div className="w-px h-6 bg-slate-200 mx-1"></div>
                   <div className="flex bg-white rounded-lg border border-slate-200 p-1 shadow-sm">
-                    <button 
-                      onClick={() => setSortDirection('asc')} 
+                    <button
+                      onClick={() => setSortDirection('asc')}
                       className={`p-1.5 rounded transition-colors ${sortDirection === 'asc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
                     >
-                      <SortAsc size={16}/>
+                      <SortAsc size={16} />
                     </button>
-                    <button 
-                      onClick={() => setSortDirection('desc')} 
+                    <button
+                      onClick={() => setSortDirection('desc')}
                       className={`p-1.5 rounded transition-colors ${sortDirection === 'desc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
                     >
-                      <SortDesc size={16}/>
+                      <SortDesc size={16} />
                     </button>
                   </div>
                 </div>
@@ -382,34 +382,31 @@ const App: React.FC = () => {
                       const isDownloaded = !!downloadedBuffers[file.url];
                       const status = isDownloaded ? 'success' : (proc?.status || 'pending');
                       const isExcluded = excludedFileIds.has(file.id);
-                      
+
                       return (
-                        <div 
-                          key={file.id} 
+                        <div
+                          key={file.id}
                           onClick={() => appState !== AppState.PROCESSING_PDFS && toggleFileSelection(file.id)}
-                          className={`p-4 rounded-xl border flex items-center justify-between transition-all group ${
-                            isExcluded 
-                              ? 'opacity-40 grayscale-[0.5] border-slate-200 bg-slate-50' 
-                              : status === 'success' 
-                                ? 'bg-emerald-50/50 border-emerald-100' 
-                                : status === 'error' 
-                                  ? 'bg-red-50 border-red-100' 
+                          className={`p-4 rounded-xl border flex items-center justify-between transition-all group ${isExcluded
+                              ? 'opacity-40 grayscale-[0.5] border-slate-200 bg-slate-50'
+                              : status === 'success'
+                                ? 'bg-emerald-50/50 border-emerald-100'
+                                : status === 'error'
+                                  ? 'bg-red-50 border-red-100'
                                   : 'bg-white border-slate-100 shadow-sm hover:border-indigo-200'
-                          } ${appState !== AppState.PROCESSING_PDFS ? 'cursor-pointer' : 'cursor-default'}`}
+                            } ${appState !== AppState.PROCESSING_PDFS ? 'cursor-pointer' : 'cursor-default'}`}
                         >
                           <div className="flex items-center gap-4 overflow-hidden">
-                            <div className={`w-5 h-5 rounded border flex items-center justify-center transition-all ${
-                              isExcluded ? 'border-slate-300 bg-white' : 'bg-indigo-600 border-indigo-600 text-white'
-                            }`}>
+                            <div className={`w-5 h-5 rounded border flex items-center justify-center transition-all ${isExcluded ? 'border-slate-300 bg-white' : 'bg-indigo-600 border-indigo-600 text-white'
+                              }`}>
                               {!isExcluded && <Check size={14} strokeWidth={3} />}
                             </div>
-                            
-                            <div className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
-                              isExcluded ? 'bg-slate-200 text-slate-400' : status === 'success' ? 'bg-emerald-600 text-white' : status === 'error' ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-400'
-                            }`}>
+
+                            <div className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${isExcluded ? 'bg-slate-200 text-slate-400' : status === 'success' ? 'bg-emerald-600 text-white' : status === 'error' ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-400'
+                              }`}>
                               {idx + 1}
                             </div>
-                            
+
                             <div className="truncate">
                               <p className={`text-sm font-bold truncate transition-colors ${isExcluded ? 'text-slate-400' : 'text-slate-700'}`}>{file.label}</p>
                               <p className={`text-[10px] font-bold uppercase ${isExcluded ? 'text-slate-400' : status === 'success' ? 'text-emerald-600' : status === 'error' ? 'text-red-600' : 'text-slate-400'}`}>
@@ -420,8 +417,8 @@ const App: React.FC = () => {
 
                           <div className="flex items-center gap-2">
                             {status === 'error' && !isExcluded && (
-                              <button 
-                                onClick={(e) => { e.stopPropagation(); downloadSingleFile(file, idx); }} 
+                              <button
+                                onClick={(e) => { e.stopPropagation(); downloadSingleFile(file, idx); }}
                                 className="p-2 text-red-600 hover:bg-red-100 rounded-lg transition-colors"
                               >
                                 <RotateCcw size={16} />
@@ -452,7 +449,7 @@ const App: React.FC = () => {
 
       <footer className="mt-12 mb-6 text-center">
         <p className="text-slate-400 text-sm font-medium">
-          Desarrollado por <span className="text-indigo-600 font-bold">S.Segura-2026</span> con ❤️ para <span className="text-indigo-600 font-bold">Cintia</span>
+          Desarrollado por <span className="text-indigo-600 font-bold">S.Segura-2026</span> con ❤️ para <span className="text-indigo-600 font-bold">Cintia </span>
         </p>
       </footer>
 
