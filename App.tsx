@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { fetchCVData } from './services/csvService';
 import { mergePDFs, getDirectDownloadUrl, wrapWithProxy } from './services/pdfService';
 import { CVEntry, AppState, ProcessingStatus } from './types';
@@ -21,10 +21,14 @@ import {
   ListOrdered,
   RotateCcw,
   ShieldAlert,
-  Check
+  Check,
+  ArrowUp,
+  ArrowDown,
+  XCircle,
+  Edit2
 } from 'lucide-react';
 
-type SortCriteria = 'original' | 'fecha' | 'titulo';
+type SortCriteria = 'original' | 'fecha' | 'titulo' | 'manual';
 type SortDirection = 'asc' | 'desc';
 
 const SPECIAL_CATEGORIES = ['FORMACION DE POSGRADO', 'FORMACION DE GRADO'];
@@ -36,6 +40,7 @@ const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [processingList, setProcessingList] = useState<ProcessingStatus[]>([]);
   const [mergedPdfUrl, setMergedPdfUrl] = useState<string | null>(null);
+  const [customFileName, setCustomFileName] = useState<string>('Mi_CV_Unificado');
 
   const [downloadedBuffers, setDownloadedBuffers] = useState<Record<string, ArrayBuffer>>({});
   const [subSelection, setSubSelection] = useState<Record<string, { titulo: boolean, analitico: boolean }>>({});
@@ -43,20 +48,17 @@ const App: React.FC = () => {
 
   const [sortCriteria, setSortCriteria] = useState<SortCriteria>('original');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
+  const [manualOrderIds, setManualOrderIds] = useState<string[]>([]);
+
+  // Referencias para cancelar la descarga
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const isCancelledRef = useRef<boolean>(false);
 
   useEffect(() => {
     return () => {
-      if (mergedPdfUrl) {
-        URL.revokeObjectURL(mergedPdfUrl);
-      }
+      if (mergedPdfUrl) URL.revokeObjectURL(mergedPdfUrl);
     };
   }, [mergedPdfUrl]);
-
-  const getDynamicFileName = () => {
-    const now = new Date();
-    const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-    return `CV-${months[now.getMonth()]}${now.getFullYear()}.pdf`;
-  };
 
   const loadData = async () => {
     setAppState(AppState.LOADING_CSV);
@@ -74,8 +76,7 @@ const App: React.FC = () => {
       setSubSelection(initialSub);
       setAppState(AppState.READY);
     } catch (err: unknown) {
-      const errorMessage = err instanceof Error ? err.message : 'Error al conectar con el CSV.';
-      setError(errorMessage);
+      setError(err instanceof Error ? err.message : 'Error al conectar con el CSV.');
       setAppState(AppState.ERROR);
     }
   };
@@ -95,51 +96,68 @@ const App: React.FC = () => {
     }
     setDownloadedBuffers({});
     setProcessingList([]);
-
-    if (mergedPdfUrl) {
-      URL.revokeObjectURL(mergedPdfUrl);
-      setMergedPdfUrl(null);
-    }
-
+    if (mergedPdfUrl) { URL.revokeObjectURL(mergedPdfUrl); setMergedPdfUrl(null); }
     setExcludedFileIds(new Set());
   };
 
-  const sortedAndFilteredEntries = useMemo(() => {
-    if (selectedCategories.length === 0) return [];
+  const rawFiles = useMemo(() => {
+    const list: { url: string, label: string, id: string, originalIndex: number, fecha: string }[] = [];
+    if (selectedCategories.length === 0) return list;
 
-    let result = entries.filter(e => selectedCategories.includes(e.CATEGORIA));
+    const filteredEntries = entries.filter(e => selectedCategories.includes(e.CATEGORIA));
 
-    const sorted = [...result].sort((a, b) => {
+    filteredEntries.forEach((entry, idx) => {
+      const isSpecial = SPECIAL_CATEGORIES.includes(entry.CATEGORIA.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+      if (isSpecial) {
+        const selection = subSelection[entry.id];
+        if (selection?.titulo && entry["LINK A COMPROBANTE"]) list.push({ url: entry["LINK A COMPROBANTE"], label: `${entry.TITULO} (Tít.)`, id: `${entry.id}-tit`, originalIndex: idx, fecha: entry.FECHA || '0' });
+        if (selection?.analitico && entry["LINK ANALITICO"]) list.push({ url: entry["LINK ANALITICO"], label: `${entry.TITULO} (Analit.)`, id: `${entry.id}-ana`, originalIndex: idx, fecha: entry.FECHA || '0' });
+      } else if (entry["LINK A COMPROBANTE"]) {
+        list.push({ url: entry["LINK A COMPROBANTE"], label: entry.TITULO, id: entry.id, originalIndex: idx, fecha: entry.FECHA || '0' });
+      }
+    });
+    return list;
+  }, [entries, selectedCategories, subSelection]);
+
+  const filesToDownload = useMemo(() => {
+    let sorted = [...rawFiles];
+
+    if (sortCriteria === 'manual' && manualOrderIds.length > 0) {
+      sorted.sort((a, b) => {
+        const idxA = manualOrderIds.indexOf(a.id);
+        const idxB = manualOrderIds.indexOf(b.id);
+        return (idxA !== -1 ? idxA : Infinity) - (idxB !== -1 ? idxB : Infinity);
+      });
+      return sorted;
+    }
+
+    sorted.sort((a, b) => {
       let comparison = 0;
       if (sortCriteria === 'fecha') {
-        comparison = parseInt(a.FECHA || '0') - parseInt(b.FECHA || '0');
+        comparison = parseInt(a.fecha) - parseInt(b.fecha);
       } else if (sortCriteria === 'titulo') {
-        comparison = (a.TITULO || '').localeCompare(b.TITULO || '');
+        comparison = a.label.localeCompare(b.label);
       } else if (sortCriteria === 'original') {
-        const indexA = entries.indexOf(a);
-        const indexB = entries.indexOf(b);
-        comparison = indexA - indexB;
+        comparison = a.originalIndex - b.originalIndex;
       }
       return sortDirection === 'asc' ? comparison : -comparison;
     });
 
     return sorted;
-  }, [selectedCategories, entries, sortCriteria, sortDirection]);
+  }, [rawFiles, sortCriteria, sortDirection, manualOrderIds]);
 
-  const filesToDownload = useMemo(() => {
-    const list: { url: string, label: string, id: string }[] = [];
-    sortedAndFilteredEntries.forEach(entry => {
-      const isSpecial = SPECIAL_CATEGORIES.includes(entry.CATEGORIA.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
-      if (isSpecial) {
-        const selection = subSelection[entry.id];
-        if (selection?.titulo && entry["LINK A COMPROBANTE"]) list.push({ url: entry["LINK A COMPROBANTE"], label: `${entry.TITULO} (Tít.)`, id: `${entry.id}-tit` });
-        if (selection?.analitico && entry["LINK ANALITICO"]) list.push({ url: entry["LINK ANALITICO"], label: `${entry.TITULO} (Analit.)`, id: `${entry.id}-ana` });
-      } else if (entry["LINK A COMPROBANTE"]) {
-        list.push({ url: entry["LINK A COMPROBANTE"], label: entry.TITULO, id: entry.id });
-      }
-    });
-    return list;
-  }, [sortedAndFilteredEntries, subSelection]);
+  const moveFile = (id: string, direction: 'up' | 'down') => {
+    const currentOrder = filesToDownload.map(f => f.id);
+    const index = currentOrder.indexOf(id);
+    const swapIndex = direction === 'up' ? index - 1 : index + 1;
+
+    if (swapIndex < 0 || swapIndex >= currentOrder.length) return;
+
+    [currentOrder[index], currentOrder[swapIndex]] = [currentOrder[swapIndex], currentOrder[index]];
+    setManualOrderIds(currentOrder);
+    setSortCriteria('manual');
+    if (mergedPdfUrl) { URL.revokeObjectURL(mergedPdfUrl); setMergedPdfUrl(null); }
+  };
 
   const toggleFileSelection = (id: string) => {
     setExcludedFileIds(prev => {
@@ -148,11 +166,7 @@ const App: React.FC = () => {
       else next.add(id);
       return next;
     });
-
-    if (mergedPdfUrl) {
-      URL.revokeObjectURL(mergedPdfUrl);
-      setMergedPdfUrl(null);
-    }
+    if (mergedPdfUrl) { URL.revokeObjectURL(mergedPdfUrl); setMergedPdfUrl(null); }
   };
 
   const selectAllFiles = () => {
@@ -162,11 +176,7 @@ const App: React.FC = () => {
       const allIds = filesToDownload.map(f => f.id);
       setExcludedFileIds(new Set(allIds));
     }
-
-    if (mergedPdfUrl) {
-      URL.revokeObjectURL(mergedPdfUrl);
-      setMergedPdfUrl(null);
-    }
+    if (mergedPdfUrl) { URL.revokeObjectURL(mergedPdfUrl); setMergedPdfUrl(null); }
   };
 
   const downloadSingleFile = async (file: { url: string, label: string, id: string }, index: number) => {
@@ -180,19 +190,16 @@ const App: React.FC = () => {
     });
 
     try {
-      const response = await fetch(proxiedUrl);
+      abortControllerRef.current = new AbortController();
+      const response = await fetch(proxiedUrl, { signal: abortControllerRef.current.signal });
 
-      if (!response.ok) {
-        throw new Error(`Error HTTP: ${response.status}`);
-      }
+      if (!response.ok) throw new Error(`Error HTTP: ${response.status}`);
 
       const buffer = await response.arrayBuffer();
       const header = new Uint8Array(buffer.slice(0, 4));
       const isPdf = header[0] === 0x25 && header[1] === 0x50 && header[2] === 0x44 && header[3] === 0x46;
 
-      if (!isPdf) {
-        throw new Error('Archivo devuelto no es PDF (Posible página de Google Docs)');
-      }
+      if (!isPdf) throw new Error('El archivo no es un PDF válido.');
 
       setDownloadedBuffers(prev => ({ ...prev, [file.url]: buffer }));
       setProcessingList(prev => {
@@ -202,6 +209,15 @@ const App: React.FC = () => {
       });
       return true;
     } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setProcessingList(prev => {
+          const newList = [...prev];
+          if (newList[index]) { newList[index].status = 'pending'; newList[index].error = undefined; }
+          return newList;
+        });
+        return false;
+      }
+
       let msg = err instanceof Error ? err.message : String(err);
       setProcessingList(prev => {
         const newList = [...prev];
@@ -212,14 +228,19 @@ const App: React.FC = () => {
     }
   };
 
+  const cancelProcess = () => {
+    isCancelledRef.current = true;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    setAppState(AppState.READY);
+  };
+
   const handleProcessAll = async (onlyFailed = false) => {
     setAppState(AppState.PROCESSING_PDFS);
+    isCancelledRef.current = false;
 
-    if (mergedPdfUrl) {
-      URL.revokeObjectURL(mergedPdfUrl);
-      setMergedPdfUrl(null);
-    }
-
+    if (mergedPdfUrl) { URL.revokeObjectURL(mergedPdfUrl); setMergedPdfUrl(null); }
     setError(null);
 
     const currentList = onlyFailed && processingList.length > 0 ? processingList : filesToDownload.map(f => ({
@@ -229,6 +250,8 @@ const App: React.FC = () => {
     setProcessingList(currentList);
 
     for (let i = 0; i < filesToDownload.length; i++) {
+      if (isCancelledRef.current) break;
+
       const file = filesToDownload[i];
       if (excludedFileIds.has(file.id)) continue;
 
@@ -237,9 +260,15 @@ const App: React.FC = () => {
       if (onlyFailed && status !== 'error' && status !== 'pending') continue;
 
       await downloadSingleFile(file, i);
-      await new Promise(r => setTimeout(r, 800));
+
+      if (!isCancelledRef.current) {
+        await new Promise(r => setTimeout(r, 800));
+      }
     }
-    setAppState(AppState.READY);
+
+    if (!isCancelledRef.current) {
+      setAppState(AppState.READY);
+    }
   };
 
   const handleFinalMerge = async () => {
@@ -253,10 +282,7 @@ const App: React.FC = () => {
       if (pdfBuffers.length === 0) throw new Error('No hay archivos para unir.');
       const merged = await mergePDFs(pdfBuffers);
 
-      if (mergedPdfUrl) {
-        URL.revokeObjectURL(mergedPdfUrl);
-      }
-
+      if (mergedPdfUrl) URL.revokeObjectURL(mergedPdfUrl);
       setMergedPdfUrl(URL.createObjectURL(new Blob([merged as any], { type: 'application/pdf' })));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Error desconocido al unir PDFs');
@@ -326,21 +352,41 @@ const App: React.FC = () => {
 
             {selectedFilesCount > 0 && (
               <div className="space-y-3">
-                <button onClick={() => handleProcessAll(hasErrors)} disabled={appState === AppState.PROCESSING_PDFS} className="w-full py-4 bg-indigo-600 text-white font-bold rounded-2xl hover:bg-indigo-500 shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98]">
-                  {appState === AppState.PROCESSING_PDFS ? <Loader2 size={20} className="animate-spin" /> : hasErrors ? <RotateCcw size={20} /> : <Download size={20} />}
-                  {hasErrors ? 'Reintentar Fallidos' : `Descargar ${selectedFilesCount} archivos`}
-                </button>
+                {appState === AppState.PROCESSING_PDFS ? (
+                  <button onClick={cancelProcess} className="w-full py-4 bg-red-600 text-white font-bold rounded-2xl hover:bg-red-500 shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98]">
+                    <XCircle size={20} /> CANCELAR DESCARGA
+                  </button>
+                ) : (
+                  <button onClick={() => handleProcessAll(hasErrors)} className="w-full py-4 bg-indigo-600 text-white font-bold rounded-2xl hover:bg-indigo-500 shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98]">
+                    {hasErrors ? <RotateCcw size={20} /> : <Download size={20} />}
+                    {hasErrors ? 'Reintentar Fallidos' : `Descargar ${selectedFilesCount} archivos`}
+                  </button>
+                )}
 
-                {allSelectedSuccess && selectedFilesCount > 0 && (
+                {allSelectedSuccess && selectedFilesCount > 0 && appState !== AppState.PROCESSING_PDFS && (
                   <button onClick={handleFinalMerge} className="w-full py-4 bg-slate-900 text-white font-bold rounded-2xl hover:bg-slate-800 shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98]">
                     <Layers size={20} /> Generar PDF Final
                   </button>
                 )}
 
-                {mergedPdfUrl && (
-                  <a href={mergedPdfUrl} download={getDynamicFileName()} className="w-full py-4 bg-emerald-600 text-white font-bold rounded-2xl hover:bg-emerald-500 shadow-lg flex items-center justify-center gap-2 animate-bounce-subtle">
-                    <Download size={20} /> DESCARGAR PDF
-                  </a>
+                {mergedPdfUrl && appState !== AppState.PROCESSING_PDFS && (
+                  <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 shadow-sm space-y-3 animate-bounce-subtle">
+                    <div>
+                      <label className="text-xs font-bold text-emerald-800 flex items-center gap-1 mb-1">
+                        <Edit2 size={12} /> NOMBRE DEL ARCHIVO
+                      </label>
+                      <input
+                        type="text"
+                        value={customFileName}
+                        onChange={(e) => setCustomFileName(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-emerald-200 rounded-lg text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500 text-emerald-900"
+                        placeholder="Ej: CV_Juan_Perez"
+                      />
+                    </div>
+                    <a href={mergedPdfUrl} download={customFileName.endsWith('.pdf') ? customFileName : `${customFileName}.pdf`} className="w-full py-3 bg-emerald-600 text-white font-bold rounded-xl hover:bg-emerald-500 flex items-center justify-center gap-2 transition-all">
+                      <Download size={20} /> GUARDAR PDF
+                    </a>
+                  </div>
                 )}
               </div>
             )}
@@ -368,6 +414,11 @@ const App: React.FC = () => {
                   >
                     <TypeIcon size={14} /> TÍTULO
                   </button>
+                  {sortCriteria === 'manual' && (
+                    <span className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-100 text-amber-700 border border-amber-200 flex items-center gap-1.5">
+                      <ArrowUp size={14} /> MANUAL
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex gap-2 items-center">
@@ -405,7 +456,7 @@ const App: React.FC = () => {
                 ) : (
                   <div className="space-y-2">
                     {filesToDownload.map((file, idx) => {
-                      const proc = processingList[idx];
+                      const proc = processingList.find(p => p.url === file.url);
                       const isDownloaded = !!downloadedBuffers[file.url];
                       const status = isDownloaded ? 'success' : (proc?.status || 'pending');
                       const isExcluded = excludedFileIds.has(file.id);
@@ -414,7 +465,7 @@ const App: React.FC = () => {
                         <div
                           key={file.id}
                           onClick={() => appState !== AppState.PROCESSING_PDFS && toggleFileSelection(file.id)}
-                          className={`p-4 rounded-xl border flex items-center justify-between transition-all group ${isExcluded
+                          className={`p-3 rounded-xl border flex items-center justify-between transition-all group ${isExcluded
                             ? 'opacity-40 grayscale-[0.5] border-slate-200 bg-slate-50'
                             : status === 'success'
                               ? 'bg-emerald-50/50 border-emerald-100'
@@ -423,18 +474,34 @@ const App: React.FC = () => {
                                 : 'bg-white border-slate-100 shadow-sm hover:border-indigo-200'
                             } ${appState !== AppState.PROCESSING_PDFS ? 'cursor-pointer' : 'cursor-default'}`}
                         >
-                          <div className="flex items-center gap-4 overflow-hidden">
-                            <div className={`w-5 h-5 rounded border flex items-center justify-center transition-all ${isExcluded ? 'border-slate-300 bg-white' : 'bg-indigo-600 border-indigo-600 text-white'
-                              }`}>
+                          <div className="flex items-center gap-3 overflow-hidden flex-grow">
+                            {/* BOTONES DE REORDENAMIENTO */}
+                            <div className="flex flex-col gap-0.5 shrink-0">
+                              <button
+                                onClick={(e) => { e.stopPropagation(); moveFile(file.id, 'up'); }}
+                                disabled={idx === 0 || appState === AppState.PROCESSING_PDFS}
+                                className={`p-0.5 rounded transition-colors ${idx === 0 || appState === AppState.PROCESSING_PDFS ? 'text-slate-200 cursor-not-allowed' : 'text-slate-400 hover:bg-slate-200 hover:text-slate-700'}`}
+                              >
+                                <ArrowUp size={14} strokeWidth={3} />
+                              </button>
+                              <button
+                                onClick={(e) => { e.stopPropagation(); moveFile(file.id, 'down'); }}
+                                disabled={idx === filesToDownload.length - 1 || appState === AppState.PROCESSING_PDFS}
+                                className={`p-0.5 rounded transition-colors ${idx === filesToDownload.length - 1 || appState === AppState.PROCESSING_PDFS ? 'text-slate-200 cursor-not-allowed' : 'text-slate-400 hover:bg-slate-200 hover:text-slate-700'}`}
+                              >
+                                <ArrowDown size={14} strokeWidth={3} />
+                              </button>
+                            </div>
+
+                            <div className={`w-5 h-5 rounded border flex items-center justify-center transition-all shrink-0 ${isExcluded ? 'border-slate-300 bg-white' : 'bg-indigo-600 border-indigo-600 text-white'}`}>
                               {!isExcluded && <Check size={14} strokeWidth={3} />}
                             </div>
 
-                            <div className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${isExcluded ? 'bg-slate-200 text-slate-400' : status === 'success' ? 'bg-emerald-600 text-white' : status === 'error' ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-400'
-                              }`}>
+                            <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${isExcluded ? 'bg-slate-200 text-slate-400' : status === 'success' ? 'bg-emerald-600 text-white' : status === 'error' ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-400'}`}>
                               {idx + 1}
                             </div>
 
-                            <div className="truncate">
+                            <div className="truncate pl-1">
                               <p className={`text-sm font-bold truncate transition-colors ${isExcluded ? 'text-slate-400' : 'text-slate-700'}`}>{file.label}</p>
                               <p className={`text-[10px] font-bold uppercase ${isExcluded ? 'text-slate-400' : status === 'success' ? 'text-emerald-600' : status === 'error' ? 'text-red-600' : 'text-slate-400'}`}>
                                 {isExcluded ? 'Excluido' : status === 'downloading' ? 'Descargando...' : status === 'success' ? 'Listo' : status === 'error' ? proc?.error : 'Pendiente'}
@@ -442,7 +509,7 @@ const App: React.FC = () => {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 pl-2">
                             {status === 'error' && !isExcluded && (
                               <button
                                 onClick={(e) => { e.stopPropagation(); downloadSingleFile(file, idx); }}

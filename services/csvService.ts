@@ -1,4 +1,4 @@
-import Papa from 'papaparse';
+import Papa, { ParseError } from 'papaparse';
 import { CVEntry } from '../types';
 
 const BASE_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQs1jUUzou6ABKQkKG92t8yPkNgNk4mDsX6KkWQnWlt_0ooReTz1ZDjXGeJMBgiuRvqfU5V2qIyJE5l/pub?output=csv';
@@ -33,18 +33,19 @@ export async function fetchCVData(): Promise<CVEntry[]> {
         complete: (results) => {
           const data = results.data.map((row, index) => {
             const categoria = row['CATEGORIA'] || row['CATEGORÍA'] || 'Sin Categoría';
-            const titulo = row['TITULO'] || row['TÍTULO'] || row['NOMBRE'] || 'Sin Título';
-            const fecha = row['ANO'] || row['AÑO'] || '';
+            // PRIORIDAD A LA COLUMNA "NOMBRE"
+            const titulo = row['NOMBRE'] || row['TITULO'] || row['TÍTULO'] || 'Sin Nombre';
+            const fecha = row['AÑO'] || row['ANO'] || row['FECHA'] || '';
 
             return {
               id: `${normalizeString(categoria)}-${normalizeString(titulo)}-${fecha}-${index}`,
               CATEGORIA: categoria,
-              "LINK A COMPROBANTE": row['COMPROBANTE'] || row['LINK A COMPROBANTE'] || '',
+              "LINK A COMPROBANTE": row['LINK A COMPROBANTE'] || row['COMPROBANTE'] || '',
               "LINK ANALITICO": row['ANALITICO'] || row['ANALÍTICO'] || '',
               TITULO: titulo,
               FECHA: fecha
             };
-          }).filter(item => item.CATEGORIA !== 'Sin Categoría' || item.TITULO !== 'Sin Título');
+          }).filter(item => item.CATEGORIA !== 'Sin Categoría' || item.TITULO !== 'Sin Nombre');
 
           resolve(data as CVEntry[]);
         },
