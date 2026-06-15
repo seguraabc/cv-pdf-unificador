@@ -25,7 +25,9 @@ import {
   ArrowUp,
   ArrowDown,
   XCircle,
-  Edit2
+  Edit2,
+  PlusCircle,
+  Table
 } from 'lucide-react';
 
 type SortCriteria = 'original' | 'fecha' | 'titulo' | 'manual';
@@ -311,6 +313,28 @@ const App: React.FC = () => {
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           <aside className="lg:col-span-4 space-y-6">
+
+            {/* BOTONES DE ADMINISTRACIÓN EXTERNA */}
+            <div className="space-y-3">
+              <a
+                href="https://docs.google.com/forms/d/e/1FAIpQLSciM5uuLsWSopMHthPrkrJoTzy_1Ti9R9c1eUScbAfIVVwaWQ/viewform?usp=header"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-4 bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white font-bold rounded-2xl hover:from-violet-500 hover:to-fuchsia-500 shadow-md flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
+              >
+                <PlusCircle size={20} /> AGREGAR COMPROBANTE
+              </a>
+
+              <a
+                href="https://docs.google.com/spreadsheets/d/1CdTQcmBTTBqGKp2xLrW_1Lub8z7Jimu88kvXwbRuOCs/edit?gid=1188406654#gid=1188406654"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-3 bg-white border border-slate-200 text-slate-700 font-bold rounded-xl hover:bg-slate-50 shadow-sm flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
+              >
+                <Table size={18} className="text-blue-600" /> EDITAR BASE DE DATOS
+              </a>
+            </div>
+
             <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
               <div className="flex justify-between items-center mb-4">
                 <h2 className="font-bold text-slate-800 flex items-center gap-2 text-sm uppercase tracking-wider">
@@ -478,7 +502,6 @@ const App: React.FC = () => {
                             } ${appState !== AppState.PROCESSING_PDFS ? 'cursor-pointer' : 'cursor-default'}`}
                         >
                           <div className="flex items-center gap-3 overflow-hidden flex-grow">
-                            {/* BOTONES DE REORDENAMIENTO */}
                             <div className="flex flex-col gap-0.5 shrink-0">
                               <button
                                 onClick={(e) => { e.stopPropagation(); moveFile(file.id, 'up'); }}
