@@ -4,9 +4,11 @@ import { CVEntry } from '../types';
 const BASE_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQs1jUUzou6ABKQkKG92t8yPkNgNk4mDsX6KkWQnWlt_0ooReTz1ZDjXGeJMBgiuRvqfU5V2qIyJE5l/pub?gid=1188406654&single=true&output=csv';
 
 /**
- * Elimina acentos y caracteres especiales de una cadena
+ * Elimina acentos y caracteres especiales de una cadena.
+ * Ahora es segura contra valores nulos o columnas vacías.
  */
-function normalizeString(str: string): string {
+function normalizeString(str: any): string {
+  if (!str || typeof str !== 'string') return '';
   return str
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -19,11 +21,17 @@ export async function fetchCVData(): Promise<CVEntry[]> {
 
   try {
     const response = await fetch(urlWithCacheBuster);
+
     if (!response.ok) {
-      throw new Error(`Error de red: ${response.status}. Verifique la publicación del CSV.`);
+      throw new Error(`Error HTTP ${response.status}: Google Drive denegó el acceso al CSV.`);
     }
 
     const csvText = await response.text();
+
+    // Verificamos que Google no nos haya devuelto una página web HTML en lugar de un CSV
+    if (csvText.trim().startsWith('<') || csvText.includes('<html')) {
+      throw new Error('El enlace devolvió una página web, no un CSV. Revisa en "Publicar en la web" que el formato sea "Valores separados por comas (.csv)".');
+    }
 
     return new Promise((resolve, reject) => {
       Papa.parse<Record<string, string>>(csvText, {
@@ -46,10 +54,15 @@ export async function fetchCVData(): Promise<CVEntry[]> {
             };
           }).filter(item => item.CATEGORIA !== 'Sin Categoría' || item.TITULO !== 'Sin Nombre');
 
+          if (data.length === 0) {
+            reject(new Error('El CSV se leyó bien, pero las columnas no coinciden con "Año", "Nombre", "Categoría" y "Comprobante".'));
+            return;
+          }
+
           resolve(data as CVEntry[]);
         },
         error: (error: Error) => {
-          reject(new Error(`Error al procesar el CSV: ${error.message}`));
+          reject(new Error(`Error de lectura CSV: ${error.message}`));
         }
       });
     });

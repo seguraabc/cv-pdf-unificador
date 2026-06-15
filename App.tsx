@@ -347,6 +347,11 @@ const App: React.FC = () => {
 
               {appState === AppState.LOADING_CSV ? (
                 <div className="py-10 text-center"><Loader2 className="mx-auto animate-spin text-indigo-500 mb-2" /></div>
+              ) : appState === AppState.ERROR ? (
+                <div className="p-4 bg-red-50 text-red-700 border border-red-200 rounded-xl text-xs font-bold text-center">
+                  <AlertCircle size={24} className="mx-auto mb-2 text-red-500" />
+                  {error}
+                </div>
               ) : (
                 <div className="space-y-3">
                   <button
