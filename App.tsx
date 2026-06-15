@@ -50,7 +50,6 @@ const App: React.FC = () => {
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
   const [manualOrderIds, setManualOrderIds] = useState<string[]>([]);
 
-  // Referencias para cancelar la descarga
   const abortControllerRef = useRef<AbortController | null>(null);
   const isCancelledRef = useRef<boolean>(false);
 
@@ -101,7 +100,7 @@ const App: React.FC = () => {
   };
 
   const rawFiles = useMemo(() => {
-    const list: { url: string, label: string, id: string, originalIndex: number, fecha: string }[] = [];
+    const list: { url: string, label: string, id: string, originalIndex: number, fecha: string, categoria: string }[] = [];
     if (selectedCategories.length === 0) return list;
 
     const filteredEntries = entries.filter(e => selectedCategories.includes(e.CATEGORIA));
@@ -110,10 +109,14 @@ const App: React.FC = () => {
       const isSpecial = SPECIAL_CATEGORIES.includes(entry.CATEGORIA.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
       if (isSpecial) {
         const selection = subSelection[entry.id];
-        if (selection?.titulo && entry["LINK A COMPROBANTE"]) list.push({ url: entry["LINK A COMPROBANTE"], label: `${entry.TITULO} (Tít.)`, id: `${entry.id}-tit`, originalIndex: idx, fecha: entry.FECHA || '0' });
-        if (selection?.analitico && entry["LINK ANALITICO"]) list.push({ url: entry["LINK ANALITICO"], label: `${entry.TITULO} (Analit.)`, id: `${entry.id}-ana`, originalIndex: idx, fecha: entry.FECHA || '0' });
+        if (selection?.titulo && entry["LINK A COMPROBANTE"]) {
+          list.push({ url: entry["LINK A COMPROBANTE"], label: `${entry.TITULO} (Tít.)`, id: `${entry.id}-tit`, originalIndex: idx, fecha: entry.FECHA || '0', categoria: entry.CATEGORIA });
+        }
+        if (selection?.analitico && entry["LINK ANALITICO"]) {
+          list.push({ url: entry["LINK ANALITICO"], label: `${entry.TITULO} (Analit.)`, id: `${entry.id}-ana`, originalIndex: idx, fecha: entry.FECHA || '0', categoria: entry.CATEGORIA });
+        }
       } else if (entry["LINK A COMPROBANTE"]) {
-        list.push({ url: entry["LINK A COMPROBANTE"], label: entry.TITULO, id: entry.id, originalIndex: idx, fecha: entry.FECHA || '0' });
+        list.push({ url: entry["LINK A COMPROBANTE"], label: entry.TITULO, id: entry.id, originalIndex: idx, fecha: entry.FECHA || '0', categoria: entry.CATEGORIA });
       }
     });
     return list;
@@ -503,6 +506,11 @@ const App: React.FC = () => {
 
                             <div className="truncate pl-1">
                               <p className={`text-sm font-bold truncate transition-colors ${isExcluded ? 'text-slate-400' : 'text-slate-700'}`}>{file.label}</p>
+
+                              <p className={`text-[10px] font-medium truncate mb-0.5 ${isExcluded ? 'text-slate-400' : 'text-slate-500'}`}>
+                                {file.fecha && file.fecha !== '0' ? file.fecha : 'S/F'} • {file.categoria}
+                              </p>
+
                               <p className={`text-[10px] font-bold uppercase ${isExcluded ? 'text-slate-400' : status === 'success' ? 'text-emerald-600' : status === 'error' ? 'text-red-600' : 'text-slate-400'}`}>
                                 {isExcluded ? 'Excluido' : status === 'downloading' ? 'Descargando...' : status === 'success' ? 'Listo' : status === 'error' ? proc?.error : 'Pendiente'}
                               </p>
