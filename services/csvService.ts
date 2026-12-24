@@ -1,5 +1,6 @@
 import Papa, { ParseError } from 'papaparse';
 import { CVEntry } from '../types';
+import { computeSourceKey } from './identityService';
 
 const BASE_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQs1jUUzou6ABKQkKG92t8yPkNgNk4mDsX6KkWQnWlt_0ooReTz1ZDjXGeJMBgiuRvqfU5V2qIyJE5l/pub?gid=1188406654&single=true&output=csv';
 
@@ -38,28 +39,42 @@ export async function fetchCVData(): Promise<CVEntry[]> {
         header: true,
         skipEmptyLines: true,
         transformHeader: (header) => normalizeString(header),
-        complete: (results) => {
-          const data = results.data.map((row, index) => {
+        complete: async (results) => {
+          const data = await Promise.all(results.data.map(async (row, index) => {
             const categoria = row['CATEGORIA'] || row['CATEGORÍA'] || 'Sin Categoría';
             const titulo = row['NOMBRE'] || row['TITULO'] || row['TÍTULO'] || 'Sin Nombre';
             const fecha = row['AÑO'] || row['ANO'] || '';
+            const comprobante = row['COMPROBANTE'] || row['LINK A COMPROBANTE'] || '';
+            const analitico = row['ANALITICO'] || row['ANALÍTICO'] || '';
 
             return {
               id: `${normalizeString(categoria)}-${normalizeString(titulo)}-${fecha}-${index}`,
+              persistentId: row['ID_ANTECEDENTE'] || row['UUID'] || undefined,
+              sourceKey: await computeSourceKey({
+                category: categoria,
+                title: titulo,
+                date: fecha,
+                receiptUrl: comprobante,
+                analyticUrl: analitico,
+                auxiliary: row['OTRO1'] || '',
+                fullText: row['TEXTOS COMPLETOS'] || '',
+              }),
+              status: 'ACTIVO' as const,
               CATEGORIA: categoria,
-              "LINK A COMPROBANTE": row['COMPROBANTE'] || row['LINK A COMPROBANTE'] || '',
-              "LINK ANALITICO": row['ANALITICO'] || row['ANALÍTICO'] || '',
+              "LINK A COMPROBANTE": comprobante,
+              "LINK ANALITICO": analitico,
               TITULO: titulo,
               FECHA: fecha
             };
-          }).filter(item => item.CATEGORIA !== 'Sin Categoría' || item.TITULO !== 'Sin Nombre');
+          }));
+          const filteredData = data.filter(item => item.CATEGORIA !== 'Sin Categoría' || item.TITULO !== 'Sin Nombre');
 
-          if (data.length === 0) {
+          if (filteredData.length === 0) {
             reject(new Error('El CSV se leyó bien, pero las columnas no coinciden con "Año", "Nombre", "Categoría" y "Comprobante".'));
             return;
           }
 
-          resolve(data as CVEntry[]);
+          resolve(filteredData as CVEntry[]);
         },
         error: (error: Error) => {
           reject(new Error(`Error de lectura CSV: ${error.message}`));

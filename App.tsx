@@ -1,7 +1,29 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { fetchCVData } from './services/csvService';
 import { mergePDFs, getDirectDownloadUrl, wrapWithProxy } from './services/pdfService';
-import { CVEntry, AppState, ProcessingStatus } from './types';
+import { clearCategoryOrder, loadCategoryOrder, saveCategoryOrder } from './services/categoryOrderService';
+import { getMergeBuffersInOrder, sortDocumentFiles, SortCriteria, SortDirection } from './services/orderingService';
+import { addTemporaryCategory, applyEntryEdits, commitEntryEdit, EntryEditDraft, EntryEdits, isEntryActive } from './services/administrationService';
+import { ACADEMIC_CATEGORY_HIERARCHY, moveCategoryInOrder, normalizeCategoryName, orderCategories } from './config/academicHierarchy';
+import { CVEntry, AppState, DocumentFile, EntryStatus, ProcessingStatus } from './types';
+import { AdministrationPanel } from './components/AdministrationPanel';
+import { SaveFeedback, PersistenceUiMode } from './components/AdministrationPanel';
+import {
+  hydratePersistenceState,
+  loadPersistenceBootstrap,
+  sourceEntriesFromBootstrap,
+  sendCategoryCreate,
+  sendCategoryOrder,
+  sendEntryUpdate,
+  verifyGoogleSession,
+} from './services/cvPersistenceService';
+import {
+  buildCategoryCreateCommand,
+  buildCategoryOrderCommand,
+  buildEntryUpdateCommand,
+  buildEntryStatusCommand,
+  PersistentCategory,
+} from './services/persistenceContract';
 import {
   Download,
   Layers,
@@ -27,11 +49,9 @@ import {
   XCircle,
   Edit2,
   PlusCircle,
-  Table
+  Table,
+  Settings2,
 } from 'lucide-react';
-
-type SortCriteria = 'original' | 'fecha' | 'titulo' | 'manual';
-type SortDirection = 'asc' | 'desc';
 
 const SPECIAL_CATEGORIES = ['FORMACION DE POSGRADO', 'FORMACION DE GRADO'];
 
@@ -48,9 +68,21 @@ const App: React.FC = () => {
   const [subSelection, setSubSelection] = useState<Record<string, { titulo: boolean, analitico: boolean }>>({});
   const [excludedFileIds, setExcludedFileIds] = useState<Set<string>>(new Set());
 
-  const [sortCriteria, setSortCriteria] = useState<SortCriteria>('original');
+  const [sortCriteria, setSortCriteria] = useState<SortCriteria>('academico');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
   const [manualOrderIds, setManualOrderIds] = useState<string[]>([]);
+  const [customCategoryOrder, setCustomCategoryOrder] = useState<string[] | null>(() => loadCategoryOrder());
+  const [isReorderingCategories, setIsReorderingCategories] = useState(false);
+  const [categoryOrderDraft, setCategoryOrderDraft] = useState<string[]>([]);
+  const [entryEdits, setEntryEdits] = useState<EntryEdits>({});
+  const [temporaryCategories, setTemporaryCategories] = useState<string[]>([]);
+  const [isAdministrationOpen, setIsAdministrationOpen] = useState(false);
+  const [persistentCategories, setPersistentCategories] = useState<PersistentCategory[]>([]);
+  const [catalogVersion, setCatalogVersion] = useState(0);
+  const [persistenceMode, setPersistenceMode] = useState<PersistenceUiMode>('loading');
+  const [googleIdToken, setGoogleIdToken] = useState<string | null>(null);
+  const [authEmail, setAuthEmail] = useState<string | undefined>();
+  const [saveFeedback, setSaveFeedback] = useState<SaveFeedback>({ state: 'idle' });
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const isCancelledRef = useRef<boolean>(false);
@@ -65,11 +97,39 @@ const App: React.FC = () => {
     setAppState(AppState.LOADING_CSV);
     setError(null);
     try {
-      const data = await fetchCVData();
-      setEntries(data);
+      let loadedEntries: CVEntry[];
+      let loadedEdits: EntryEdits = {};
+      try {
+        const bootstrap = await loadPersistenceBootstrap();
+        const sourceEntries = bootstrap.sourceEntries
+          ? sourceEntriesFromBootstrap(bootstrap.sourceEntries)
+          : await fetchCVData();
+        const hydrated = hydratePersistenceState(sourceEntries, bootstrap);
+        loadedEntries = hydrated.entries;
+        loadedEdits = hydrated.edits;
+        setPersistentCategories(hydrated.categories);
+        setCatalogVersion(hydrated.catalogVersion);
+        const persistedOrder = hydrated.categories
+          .slice().sort((left, right) => left.academicOrder - right.academicOrder)
+          .map(category => category.normalizedName);
+        setCustomCategoryOrder(persistedOrder.length ? persistedOrder : loadCategoryOrder());
+        setPersistenceMode(hydrated.migrationRequired ? 'migration-required' : 'ready');
+        if (hydrated.warnings.length) console.warn('Avisos de persistencia:', hydrated.warnings.join(', '));
+      } catch (persistenceError) {
+        console.warn('Persistencia no disponible:', persistenceError instanceof Error ? persistenceError.message : 'Error desconocido');
+        loadedEntries = await fetchCVData();
+        setPersistentCategories([]);
+        setCatalogVersion(0);
+        setCustomCategoryOrder(loadCategoryOrder());
+        setPersistenceMode('unavailable');
+      }
+      setEntries(loadedEntries);
+      setEntryEdits(loadedEdits);
+      setTemporaryCategories([]);
+      setIsAdministrationOpen(false);
       const initialSub: Record<string, { titulo: boolean, analitico: boolean }> = {};
-      data.forEach(entry => {
-        const isSpecial = SPECIAL_CATEGORIES.includes(entry.CATEGORIA.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+      loadedEntries.forEach(entry => {
+        const isSpecial = SPECIAL_CATEGORIES.includes(normalizeCategoryName(entry.CATEGORIA));
         if (isSpecial) {
           initialSub[entry.id] = { titulo: !!entry["LINK A COMPROBANTE"], analitico: !!entry["LINK ANALITICO"] };
         }
@@ -84,16 +144,121 @@ const App: React.FC = () => {
 
   useEffect(() => { loadData(); }, []);
 
-  const categories = useMemo(() => {
-    const cats = entries.map(e => e.CATEGORIA).filter(Boolean);
-    return Array.from(new Set(cats)).sort();
+  const effectiveEntries = useMemo(
+    () => applyEntryEdits(entries, entryEdits),
+    [entries, entryEdits],
+  );
+
+  const sourceCategories = useMemo(() => {
+    const seen = new Set<string>();
+    return entries
+      .map(entry => entry.CATEGORIA)
+      .filter(category => {
+        const normalized = normalizeCategoryName(category);
+        if (!normalized || seen.has(normalized)) return false;
+        seen.add(normalized);
+        return true;
+      });
   }, [entries]);
 
+  const categories = useMemo(() => {
+    const seen = new Set<string>();
+    return [...sourceCategories, ...effectiveEntries.map(entry => entry.CATEGORIA), ...persistentCategories.map(category => category.name), ...temporaryCategories]
+      .filter(category => {
+        const normalized = normalizeCategoryName(category);
+        if (!normalized || seen.has(normalized)) return false;
+        seen.add(normalized);
+        return true;
+      });
+  }, [sourceCategories, effectiveEntries, persistentCategories, temporaryCategories]);
+
+  const orderedCategories = useMemo(
+    () => orderCategories(categories, customCategoryOrder ?? ACADEMIC_CATEGORY_HIERARCHY),
+    [categories, customCategoryOrder],
+  );
+
+  const invalidateMergedPdf = () => {
+    if (mergedPdfUrl) {
+      URL.revokeObjectURL(mergedPdfUrl);
+      setMergedPdfUrl(null);
+    }
+  };
+
+  const startCategoryReorder = () => {
+    setCategoryOrderDraft(orderedCategories);
+    setIsReorderingCategories(true);
+  };
+
+  const cancelCategoryReorder = () => {
+    setCategoryOrderDraft([]);
+    setIsReorderingCategories(false);
+  };
+
+  const requireAuthorizedPersistence = () => {
+    if (persistenceMode !== 'ready') throw new Error('La persistencia no está lista o la migración de UUID está pendiente.');
+    if (!googleIdToken || !authEmail) throw new Error('Iniciá sesión con una cuenta de Google autorizada.');
+    return googleIdToken;
+  };
+
+  const persistCategoryOrder = async (order: readonly string[]) => {
+    const token = requireAuthorizedPersistence();
+    const uuidByName = new Map(persistentCategories.map(category => [category.normalizedName, category.uuid]));
+    const categoryUuids = order.map(category => uuidByName.get(normalizeCategoryName(category)));
+    if (categoryUuids.some(uuid => !uuid)) throw new Error('El catálogo contiene una categoría sin UUID permanente. Recargá los datos.');
+    setSaveFeedback({ state: 'saving' });
+    try {
+      const command = buildCategoryOrderCommand(categoryUuids as string[], crypto.randomUUID(), catalogVersion);
+      const response = await sendCategoryOrder(command, token);
+      setCatalogVersion(response.data.catalogVersion);
+      setSaveFeedback({ state: 'saved', message: 'Orden académico guardado para todos los dispositivos.' });
+    } catch (reason) {
+      setSaveFeedback({ state: 'error', message: reason instanceof Error ? reason.message : 'No se pudo guardar el orden.' });
+      throw reason;
+    }
+  };
+
+  const confirmCategoryOrder = async () => {
+    const normalizedOrder = categoryOrderDraft.map(normalizeCategoryName);
+    try {
+      await persistCategoryOrder(categoryOrderDraft);
+      saveCategoryOrder(categoryOrderDraft);
+      setCustomCategoryOrder(normalizedOrder);
+      setPersistentCategories(current => current.map(category => ({ ...category, academicOrder: normalizedOrder.indexOf(category.normalizedName) })));
+      setIsReorderingCategories(false);
+      if (sortCriteria === 'academico') invalidateMergedPdf();
+    } catch { /* El mensaje queda visible y el borrador se conserva. */ }
+  };
+
+  const resetCategoryOrder = async () => {
+    const resetOrder = orderCategories(categories);
+    try {
+      await persistCategoryOrder(resetOrder);
+      clearCategoryOrder();
+      setCustomCategoryOrder(resetOrder.map(normalizeCategoryName));
+      setCategoryOrderDraft(resetOrder);
+      setPersistentCategories(current => current.map(category => ({ ...category, academicOrder: resetOrder.findIndex(name => normalizeCategoryName(name) === category.normalizedName) })));
+      setIsReorderingCategories(false);
+      if (sortCriteria === 'academico') invalidateMergedPdf();
+    } catch { /* El mensaje queda visible y no se aplica un orden parcial. */ }
+  };
+
+  const changeSortCriteria = (criteria: SortCriteria) => {
+    if (appState === AppState.PROCESSING_PDFS) return;
+    setSortCriteria(criteria);
+    invalidateMergedPdf();
+  };
+
+  const changeSortDirection = (direction: SortDirection) => {
+    if (appState === AppState.PROCESSING_PDFS || sortCriteria === 'academico' || sortCriteria === 'manual') return;
+    setSortDirection(direction);
+    invalidateMergedPdf();
+  };
+
   const selectAllCategories = () => {
-    if (selectedCategories.length === categories.length) {
+    if (selectedCategories.length === orderedCategories.length) {
       setSelectedCategories([]);
     } else {
-      setSelectedCategories([...categories]);
+      setSelectedCategories([...orderedCategories]);
     }
     setDownloadedBuffers({});
     setProcessingList([]);
@@ -101,55 +266,115 @@ const App: React.FC = () => {
     setExcludedFileIds(new Set());
   };
 
+  const createPersistentCategory = async (name: string) => {
+    const token = requireAuthorizedPersistence();
+    const catalog = addTemporaryCategory(categories, name);
+    const createdCategory = catalog[catalog.length - 1];
+    const entityUuid = crypto.randomUUID();
+    setSaveFeedback({ state: 'saving' });
+    try {
+      const command = buildCategoryCreateCommand(entityUuid, crypto.randomUUID(), createdCategory, categories.length);
+      const response = await sendCategoryCreate(command, token);
+      setPersistentCategories(current => [...current, response.data.category]);
+      setCatalogVersion(response.data.catalogVersion);
+      setCustomCategoryOrder(current => [...(current ?? orderedCategories.map(normalizeCategoryName)), response.data.category.normalizedName]);
+      setSaveFeedback({ state: 'saved', message: 'Categoría guardada y sincronización con Google Forms solicitada.' });
+    } catch (reason) {
+      setSaveFeedback({ state: 'error', message: reason instanceof Error ? reason.message : 'No se pudo guardar la categoría.' });
+      throw reason;
+    }
+  };
+
+  const savePersistentEntryEdit = async (entryId: string, draft: EntryEditDraft) => {
+    const token = requireAuthorizedPersistence();
+    const entry = entries.find(item => item.id === entryId);
+    if (!entry) throw new Error('No se encontró el antecedente.');
+    const nextEdits = commitEntryEdit(entryEdits, entryId, draft, categories);
+    const patch = nextEdits[entryId];
+    setSaveFeedback({ state: 'saving' });
+    try {
+      const command = buildEntryUpdateCommand(entry, patch, crypto.randomUUID(), entry.version ?? 0);
+      const response = await sendEntryUpdate(command, token);
+      setEntryEdits(nextEdits);
+      setEntries(current => current.map(item => item.id === entryId ? { ...item, version: response.data.version } : item));
+      setSaveFeedback({ state: 'saved', message: 'Antecedente guardado en el historial de Ediciones.' });
+      invalidateMergedPdf();
+    } catch (reason) {
+      setSaveFeedback({ state: 'error', message: reason instanceof Error ? reason.message : 'No se pudo guardar el antecedente.' });
+      throw reason;
+    }
+  };
+
+  const setPersistentEntryStatus = async (entryId: string, status: EntryStatus) => {
+    const token = requireAuthorizedPersistence();
+    const entry = effectiveEntries.find(item => item.id === entryId);
+    if (!entry) throw new Error('No se encontró el antecedente.');
+    setSaveFeedback({ state: 'saving' });
+    try {
+      const command = buildEntryStatusCommand(entry, status, crypto.randomUUID(), entry.version ?? 0);
+      const response = await sendEntryUpdate(command, token);
+      setEntries(current => current.map(item => item.id === entryId
+        ? { ...item, status, version: response.data.version }
+        : item));
+      setSaveFeedback({
+        state: 'saved',
+        message: status === 'ARCHIVADO'
+          ? 'Antecedente archivado y excluido de la unificación.'
+          : 'Antecedente restaurado y disponible para la unificación.',
+      });
+      invalidateMergedPdf();
+    } catch (reason) {
+      setSaveFeedback({ state: 'error', message: reason instanceof Error ? reason.message : 'No se pudo cambiar el estado.' });
+      throw reason;
+    }
+  };
+
+  const handleGoogleCredential = async (credential: string) => {
+    setSaveFeedback({ state: 'saving' });
+    try {
+      const session = await verifyGoogleSession(credential);
+      setGoogleIdToken(credential);
+      setAuthEmail(session.email);
+      setSaveFeedback({ state: 'saved', message: 'Sesión autorizada. El token se conserva solo en memoria.' });
+    } catch (reason) {
+      setGoogleIdToken(null); setAuthEmail(undefined);
+      setSaveFeedback({ state: 'error', message: reason instanceof Error ? reason.message : 'La cuenta no está autorizada.' });
+      throw reason;
+    }
+  };
+
   const rawFiles = useMemo(() => {
-    const list: { url: string, label: string, id: string, originalIndex: number, fecha: string, categoria: string }[] = [];
+    const list: DocumentFile[] = [];
     if (selectedCategories.length === 0) return list;
 
-    const filteredEntries = entries.filter(e => selectedCategories.includes(e.CATEGORIA));
-
-    filteredEntries.forEach((entry, idx) => {
-      const isSpecial = SPECIAL_CATEGORIES.includes(entry.CATEGORIA.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+    effectiveEntries.forEach((entry, entryIndex) => {
+      if (!isEntryActive(entry)) return;
+      if (!selectedCategories.includes(entry.CATEGORIA)) return;
+      const isSpecial = SPECIAL_CATEGORIES.includes(normalizeCategoryName(entry.CATEGORIA));
       if (isSpecial) {
         const selection = subSelection[entry.id];
         if (selection?.titulo && entry["LINK A COMPROBANTE"]) {
-          list.push({ url: entry["LINK A COMPROBANTE"], label: `${entry.TITULO} (Tít.)`, id: `${entry.id}-tit`, originalIndex: idx, fecha: entry.FECHA || '0', categoria: entry.CATEGORIA });
+          list.push({ url: entry["LINK A COMPROBANTE"], label: `${entry.TITULO} (Tít.)`, id: `${entry.id}-tit`, originalIndex: entryIndex * 2, fecha: entry.FECHA || '', categoria: entry.CATEGORIA });
         }
         if (selection?.analitico && entry["LINK ANALITICO"]) {
-          list.push({ url: entry["LINK ANALITICO"], label: `${entry.TITULO} (Analit.)`, id: `${entry.id}-ana`, originalIndex: idx, fecha: entry.FECHA || '0', categoria: entry.CATEGORIA });
+          list.push({ url: entry["LINK ANALITICO"], label: `${entry.TITULO} (Analit.)`, id: `${entry.id}-ana`, originalIndex: entryIndex * 2 + 1, fecha: entry.FECHA || '', categoria: entry.CATEGORIA });
         }
       } else if (entry["LINK A COMPROBANTE"]) {
-        list.push({ url: entry["LINK A COMPROBANTE"], label: entry.TITULO, id: entry.id, originalIndex: idx, fecha: entry.FECHA || '0', categoria: entry.CATEGORIA });
+        list.push({ url: entry["LINK A COMPROBANTE"], label: entry.TITULO, id: entry.id, originalIndex: entryIndex * 2, fecha: entry.FECHA || '', categoria: entry.CATEGORIA });
       }
     });
     return list;
-  }, [entries, selectedCategories, subSelection]);
+  }, [effectiveEntries, selectedCategories, subSelection]);
 
   const filesToDownload = useMemo(() => {
-    let sorted = [...rawFiles];
-
-    if (sortCriteria === 'manual' && manualOrderIds.length > 0) {
-      sorted.sort((a, b) => {
-        const idxA = manualOrderIds.indexOf(a.id);
-        const idxB = manualOrderIds.indexOf(b.id);
-        return (idxA !== -1 ? idxA : Infinity) - (idxB !== -1 ? idxB : Infinity);
-      });
-      return sorted;
-    }
-
-    sorted.sort((a, b) => {
-      let comparison = 0;
-      if (sortCriteria === 'fecha') {
-        comparison = parseInt(a.fecha) - parseInt(b.fecha);
-      } else if (sortCriteria === 'titulo') {
-        comparison = a.label.localeCompare(b.label);
-      } else if (sortCriteria === 'original') {
-        comparison = a.originalIndex - b.originalIndex;
-      }
-      return sortDirection === 'asc' ? comparison : -comparison;
+    return sortDocumentFiles({
+      files: rawFiles,
+      criteria: sortCriteria,
+      direction: sortDirection,
+      categoryOrder: orderedCategories,
+      manualOrderIds,
     });
-
-    return sorted;
-  }, [rawFiles, sortCriteria, sortDirection, manualOrderIds]);
+  }, [rawFiles, sortCriteria, sortDirection, orderedCategories, manualOrderIds]);
 
   const moveFile = (id: string, direction: 'up' | 'down') => {
     const currentOrder = filesToDownload.map(f => f.id);
@@ -161,7 +386,7 @@ const App: React.FC = () => {
     [currentOrder[index], currentOrder[swapIndex]] = [currentOrder[swapIndex], currentOrder[index]];
     setManualOrderIds(currentOrder);
     setSortCriteria('manual');
-    if (mergedPdfUrl) { URL.revokeObjectURL(mergedPdfUrl); setMergedPdfUrl(null); }
+    invalidateMergedPdf();
   };
 
   const toggleFileSelection = (id: string) => {
@@ -184,14 +409,12 @@ const App: React.FC = () => {
     if (mergedPdfUrl) { URL.revokeObjectURL(mergedPdfUrl); setMergedPdfUrl(null); }
   };
 
-  const downloadSingleFile = async (file: { url: string, label: string, id: string }, index: number) => {
+  const downloadSingleFile = async (file: DocumentFile) => {
     const directUrl = getDirectDownloadUrl(file.url);
     const proxiedUrl = wrapWithProxy(directUrl);
 
     setProcessingList(prev => {
-      const newList = [...prev];
-      if (newList[index]) newList[index].status = 'downloading';
-      return newList;
+      return prev.map(item => item.id === file.id ? { ...item, status: 'downloading' } : item);
     });
 
     try {
@@ -206,28 +429,22 @@ const App: React.FC = () => {
 
       if (!isPdf) throw new Error('El archivo no es un PDF válido.');
 
-      setDownloadedBuffers(prev => ({ ...prev, [file.url]: buffer }));
+      setDownloadedBuffers(prev => ({ ...prev, [file.id]: buffer }));
       setProcessingList(prev => {
-        const newList = [...prev];
-        if (newList[index]) { newList[index].status = 'success'; newList[index].error = undefined; }
-        return newList;
+        return prev.map(item => item.id === file.id ? { ...item, status: 'success', error: undefined } : item);
       });
       return true;
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') {
         setProcessingList(prev => {
-          const newList = [...prev];
-          if (newList[index]) { newList[index].status = 'pending'; newList[index].error = undefined; }
-          return newList;
+          return prev.map(item => item.id === file.id ? { ...item, status: 'pending', error: undefined } : item);
         });
         return false;
       }
 
       let msg = err instanceof Error ? err.message : String(err);
       setProcessingList(prev => {
-        const newList = [...prev];
-        if (newList[index]) { newList[index].status = 'error'; newList[index].error = msg; }
-        return newList;
+        return prev.map(item => item.id === file.id ? { ...item, status: 'error', error: msg } : item);
       });
       return false;
     }
@@ -248,9 +465,17 @@ const App: React.FC = () => {
     if (mergedPdfUrl) { URL.revokeObjectURL(mergedPdfUrl); setMergedPdfUrl(null); }
     setError(null);
 
-    const currentList = onlyFailed && processingList.length > 0 ? processingList : filesToDownload.map(f => ({
-      url: f.url, titulo: f.label, status: downloadedBuffers[f.url] ? 'success' as const : 'pending' as const
-    }));
+    const previousStatus = new Map(processingList.map(item => [item.id, item]));
+    const currentList: ProcessingStatus[] = filesToDownload.map(file => {
+      const previous = previousStatus.get(file.id);
+      return {
+        id: file.id,
+        url: file.url,
+        titulo: file.label,
+        status: downloadedBuffers[file.id] ? 'success' : (onlyFailed && previous ? previous.status : 'pending'),
+        error: onlyFailed ? previous?.error : undefined,
+      };
+    });
 
     setProcessingList(currentList);
 
@@ -260,11 +485,11 @@ const App: React.FC = () => {
       const file = filesToDownload[i];
       if (excludedFileIds.has(file.id)) continue;
 
-      const status = currentList[i].status;
+      const status = currentList.find(item => item.id === file.id)?.status ?? 'pending';
       if (status === 'success') continue;
       if (onlyFailed && status !== 'error' && status !== 'pending') continue;
 
-      await downloadSingleFile(file, i);
+      await downloadSingleFile(file);
 
       if (!isCancelledRef.current) {
         await new Promise(r => setTimeout(r, 800));
@@ -279,10 +504,7 @@ const App: React.FC = () => {
   const handleFinalMerge = async () => {
     setAppState(AppState.PROCESSING_PDFS);
     try {
-      const pdfBuffers = filesToDownload
-        .filter(f => !excludedFileIds.has(f.id))
-        .map(f => downloadedBuffers[f.url])
-        .filter(Boolean) as ArrayBuffer[];
+      const pdfBuffers = getMergeBuffersInOrder(filesToDownload, excludedFileIds, downloadedBuffers);
 
       if (pdfBuffers.length === 0) throw new Error('No hay archivos para unir.');
       const merged = await mergePDFs(pdfBuffers);
@@ -297,9 +519,9 @@ const App: React.FC = () => {
   };
 
   const selectedFilesCount = filesToDownload.filter(f => !excludedFileIds.has(f.id)).length;
-  const hasErrors = processingList.some((p, i) => p.status === 'error' && !excludedFileIds.has(filesToDownload[i].id));
+  const hasErrors = processingList.some(p => p.status === 'error' && !excludedFileIds.has(p.id));
   const allSelectedSuccess = filesToDownload.length > 0 &&
-    filesToDownload.every(f => excludedFileIds.has(f.id) || downloadedBuffers[f.url]);
+    filesToDownload.every(f => excludedFileIds.has(f.id) || downloadedBuffers[f.id]);
 
   return (
     <div className="min-h-screen bg-slate-50 py-10 px-4 font-sans text-slate-900 flex flex-col">
@@ -333,6 +555,15 @@ const App: React.FC = () => {
               >
                 <Table size={18} className="text-blue-600" /> EDITAR BASE DE DATOS
               </a>
+
+              <button
+                type="button"
+                onClick={() => setIsAdministrationOpen(true)}
+                disabled={appState === AppState.LOADING_CSV || appState === AppState.PROCESSING_PDFS || entries.length === 0}
+                className="w-full py-3 bg-white border border-indigo-200 text-indigo-700 font-bold rounded-xl hover:bg-indigo-50 shadow-sm flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Settings2 size={18} /> ADMINISTRAR ANTECEDENTES
+              </button>
             </div>
 
             <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
@@ -340,9 +571,29 @@ const App: React.FC = () => {
                 <h2 className="font-bold text-slate-800 flex items-center gap-2 text-sm uppercase tracking-wider">
                   <Database size={16} className="text-indigo-600" /> Categorías
                 </h2>
-                <button onClick={loadData} disabled={appState === AppState.LOADING_CSV} className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 transition-colors">
-                  <RefreshCw size={16} className={appState === AppState.LOADING_CSV ? 'animate-spin' : ''} />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={isReorderingCategories ? cancelCategoryReorder : startCategoryReorder}
+                    disabled={appState === AppState.LOADING_CSV || appState === AppState.PROCESSING_PDFS || categories.length === 0}
+                    aria-pressed={isReorderingCategories}
+                    aria-label={isReorderingCategories ? 'Cancelar reorganización de categorías' : 'Reorganizar categorías'}
+                    title={isReorderingCategories ? 'Cancelar reorganización' : 'Reorganizar categorías'}
+                    className={`p-1.5 rounded-lg transition-colors ${isReorderingCategories ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:bg-slate-100'} disabled:opacity-40 disabled:cursor-not-allowed`}
+                  >
+                    <ListOrdered size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={loadData}
+                    disabled={appState === AppState.LOADING_CSV || appState === AppState.PROCESSING_PDFS}
+                    aria-label="Actualizar datos"
+                    title="Actualizar datos"
+                    className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <RefreshCw size={16} className={appState === AppState.LOADING_CSV ? 'animate-spin' : ''} />
+                  </button>
+                </div>
               </div>
 
               {appState === AppState.LOADING_CSV ? (
@@ -354,30 +605,91 @@ const App: React.FC = () => {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <button
-                    onClick={selectAllCategories}
-                    className="w-full flex items-center justify-between px-3 py-2 bg-slate-50 hover:bg-slate-100 rounded-xl text-xs font-bold text-slate-600 transition-all border border-slate-200"
-                  >
-                    <span>{selectedCategories.length === categories.length ? 'DESMARCAR TODAS' : 'SELECCIONAR TODAS'}</span>
-                    {selectedCategories.length === categories.length ? <CheckSquare size={16} className="text-indigo-600" /> : <Square size={16} className="text-slate-400" />}
-                  </button>
+                  {!isReorderingCategories && (
+                    <button
+                      type="button"
+                      onClick={selectAllCategories}
+                      disabled={appState === AppState.PROCESSING_PDFS}
+                      className="w-full flex items-center justify-between px-3 py-2 bg-slate-50 hover:bg-slate-100 rounded-xl text-xs font-bold text-slate-600 transition-all border border-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <span>{selectedCategories.length === orderedCategories.length ? 'DESMARCAR TODAS' : 'SELECCIONAR TODAS'}</span>
+                      {selectedCategories.length === orderedCategories.length ? <CheckSquare size={16} className="text-indigo-600" /> : <Square size={16} className="text-slate-400" />}
+                    </button>
+                  )}
 
                   <div className="max-h-[350px] overflow-y-auto pr-2 custom-scrollbar space-y-1">
-                    {categories.map(cat => (
-                      <label key={cat} className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${selectedCategories.includes(cat) ? 'bg-indigo-50 border-indigo-200 text-indigo-700' : 'bg-white border-transparent hover:bg-slate-50'}`}>
-                        <input type="checkbox" className="hidden" checked={selectedCategories.includes(cat)} onChange={() => {
-                          setSelectedCategories(prev => prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]);
-                          setDownloadedBuffers({}); setProcessingList([]);
-                          if (mergedPdfUrl) { URL.revokeObjectURL(mergedPdfUrl); setMergedPdfUrl(null); }
-                          setExcludedFileIds(new Set());
-                        }} />
-                        <div className={`w-5 h-5 rounded flex items-center justify-center border transition-all ${selectedCategories.includes(cat) ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 bg-white'}`}>
-                          {selectedCategories.includes(cat) && <CheckSquare size={14} />}
+                    {(isReorderingCategories ? categoryOrderDraft : orderedCategories).map((cat, index, visibleCategories) => (
+                      isReorderingCategories ? (
+                        <div key={cat} className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50">
+                          <span className="w-5 text-center text-[10px] font-bold text-slate-400">{index + 1}</span>
+                          <span className="text-sm font-medium text-slate-700 truncate flex-1">{cat}</span>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setCategoryOrderDraft(current => moveCategoryInOrder(current, cat, 'up'))}
+                              disabled={index === 0 || appState === AppState.PROCESSING_PDFS}
+                              aria-label={`Subir ${cat}`}
+                              title={`Subir ${cat}`}
+                              className="p-1 rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:text-slate-200 disabled:cursor-not-allowed"
+                            >
+                              <ArrowUp size={14} strokeWidth={3} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCategoryOrderDraft(current => moveCategoryInOrder(current, cat, 'down'))}
+                              disabled={index === visibleCategories.length - 1 || appState === AppState.PROCESSING_PDFS}
+                              aria-label={`Bajar ${cat}`}
+                              title={`Bajar ${cat}`}
+                              className="p-1 rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:text-slate-200 disabled:cursor-not-allowed"
+                            >
+                              <ArrowDown size={14} strokeWidth={3} />
+                            </button>
+                          </div>
                         </div>
-                        <span className="text-sm font-medium truncate">{cat}</span>
-                      </label>
+                      ) : (
+                        <label key={cat} className={`flex items-center gap-3 p-2.5 rounded-xl transition-all border ${appState === AppState.PROCESSING_PDFS ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'} ${selectedCategories.includes(cat) ? 'bg-indigo-50 border-indigo-200 text-indigo-700' : 'bg-white border-transparent hover:bg-slate-50'}`}>
+                          <input type="checkbox" className="sr-only" disabled={appState === AppState.PROCESSING_PDFS} checked={selectedCategories.includes(cat)} onChange={() => {
+                            setSelectedCategories(prev => prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]);
+                            setDownloadedBuffers({}); setProcessingList([]);
+                            invalidateMergedPdf();
+                            setExcludedFileIds(new Set());
+                          }} />
+                          <div className={`w-5 h-5 rounded flex items-center justify-center border transition-all ${selectedCategories.includes(cat) ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 bg-white'}`}>
+                            {selectedCategories.includes(cat) && <CheckSquare size={14} />}
+                          </div>
+                          <span className="text-sm font-medium truncate">{cat}</span>
+                        </label>
+                      )
                     ))}
                   </div>
+
+                  {isReorderingCategories && (
+                    <div className="pt-2 border-t border-slate-100 space-y-2">
+                      <p className="text-[10px] leading-relaxed text-slate-400">
+                        {temporaryCategories.length > 0
+                          ? 'Las categorías nuevas y su ubicación duran solo esta sesión.'
+                          : 'Orden guardado provisionalmente en este navegador.'}
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => { void confirmCategoryOrder(); }}
+                          disabled={appState === AppState.PROCESSING_PDFS}
+                          className="px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-500 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <Check size={14} /> CONFIRMAR
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { void resetCategoryOrder(); }}
+                          disabled={appState === AppState.PROCESSING_PDFS}
+                          className="px-3 py-2 rounded-lg bg-white border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-50 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <RotateCcw size={14} /> RESTABLECER
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -427,22 +739,36 @@ const App: React.FC = () => {
           <main className="lg:col-span-8">
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm min-h-[500px] flex flex-col overflow-hidden">
               <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-4 justify-between items-center">
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
-                    onClick={() => setSortCriteria('original')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${sortCriteria === 'original' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
+                    type="button"
+                    onClick={() => changeSortCriteria('academico')}
+                    disabled={appState === AppState.PROCESSING_PDFS}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${sortCriteria === 'academico' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
+                  >
+                    <Layers size={14} /> ACADÉMICO
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => changeSortCriteria('original')}
+                    disabled={appState === AppState.PROCESSING_PDFS}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${sortCriteria === 'original' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
                   >
                     <ListOrdered size={14} /> ORDEN CSV
                   </button>
                   <button
-                    onClick={() => setSortCriteria('fecha')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${sortCriteria === 'fecha' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
+                    type="button"
+                    onClick={() => changeSortCriteria('fecha')}
+                    disabled={appState === AppState.PROCESSING_PDFS}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${sortCriteria === 'fecha' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
                   >
-                    <Calendar size={14} /> AÑO
+                    <Calendar size={14} /> FECHA
                   </button>
                   <button
-                    onClick={() => setSortCriteria('titulo')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${sortCriteria === 'titulo' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
+                    type="button"
+                    onClick={() => changeSortCriteria('titulo')}
+                    disabled={appState === AppState.PROCESSING_PDFS}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${sortCriteria === 'titulo' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
                   >
                     <TypeIcon size={14} /> TÍTULO
                   </button>
@@ -464,14 +790,22 @@ const App: React.FC = () => {
                   <div className="w-px h-6 bg-slate-200 mx-1"></div>
                   <div className="flex bg-white rounded-lg border border-slate-200 p-1 shadow-sm">
                     <button
-                      onClick={() => setSortDirection('asc')}
-                      className={`p-1.5 rounded transition-colors ${sortDirection === 'asc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
+                      type="button"
+                      onClick={() => changeSortDirection('asc')}
+                      disabled={sortCriteria === 'academico' || sortCriteria === 'manual' || appState === AppState.PROCESSING_PDFS}
+                      aria-label="Orden ascendente"
+                      title={sortCriteria === 'academico' ? 'El orden académico usa fechas descendentes' : 'Orden ascendente'}
+                      className={`p-1.5 rounded transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${sortDirection === 'asc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
                     >
                       <SortAsc size={16} />
                     </button>
                     <button
-                      onClick={() => setSortDirection('desc')}
-                      className={`p-1.5 rounded transition-colors ${sortDirection === 'desc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
+                      type="button"
+                      onClick={() => changeSortDirection('desc')}
+                      disabled={sortCriteria === 'academico' || sortCriteria === 'manual' || appState === AppState.PROCESSING_PDFS}
+                      aria-label="Orden descendente"
+                      title={sortCriteria === 'academico' ? 'El orden académico usa fechas descendentes' : 'Orden descendente'}
+                      className={`p-1.5 rounded transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${sortDirection === 'desc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
                     >
                       <SortDesc size={16} />
                     </button>
@@ -488,8 +822,8 @@ const App: React.FC = () => {
                 ) : (
                   <div className="space-y-2">
                     {filesToDownload.map((file, idx) => {
-                      const proc = processingList.find(p => p.url === file.url);
-                      const isDownloaded = !!downloadedBuffers[file.url];
+                      const proc = processingList.find(p => p.id === file.id);
+                      const isDownloaded = !!downloadedBuffers[file.id];
                       const status = isDownloaded ? 'success' : (proc?.status || 'pending');
                       const isExcluded = excludedFileIds.has(file.id);
 
@@ -511,6 +845,8 @@ const App: React.FC = () => {
                               <button
                                 onClick={(e) => { e.stopPropagation(); moveFile(file.id, 'up'); }}
                                 disabled={idx === 0 || appState === AppState.PROCESSING_PDFS}
+                                aria-label={`Subir ${file.label}`}
+                                title={`Subir ${file.label}`}
                                 className={`p-0.5 rounded transition-colors ${idx === 0 || appState === AppState.PROCESSING_PDFS ? 'text-slate-200 cursor-not-allowed' : 'text-slate-400 hover:bg-slate-200 hover:text-slate-700'}`}
                               >
                                 <ArrowUp size={14} strokeWidth={3} />
@@ -518,6 +854,8 @@ const App: React.FC = () => {
                               <button
                                 onClick={(e) => { e.stopPropagation(); moveFile(file.id, 'down'); }}
                                 disabled={idx === filesToDownload.length - 1 || appState === AppState.PROCESSING_PDFS}
+                                aria-label={`Bajar ${file.label}`}
+                                title={`Bajar ${file.label}`}
                                 className={`p-0.5 rounded transition-colors ${idx === filesToDownload.length - 1 || appState === AppState.PROCESSING_PDFS ? 'text-slate-200 cursor-not-allowed' : 'text-slate-400 hover:bg-slate-200 hover:text-slate-700'}`}
                               >
                                 <ArrowDown size={14} strokeWidth={3} />
@@ -536,7 +874,7 @@ const App: React.FC = () => {
                               <p className={`text-sm font-bold truncate transition-colors ${isExcluded ? 'text-slate-400' : 'text-slate-700'}`}>{file.label}</p>
 
                               <p className={`text-[10px] font-medium truncate mb-0.5 ${isExcluded ? 'text-slate-400' : 'text-slate-500'}`}>
-                                {file.fecha && file.fecha !== '0' ? file.fecha : 'S/F'} • {file.categoria}
+                                {file.fecha || 'S/F'} • {file.categoria}
                               </p>
 
                               <p className={`text-[10px] font-bold uppercase ${isExcluded ? 'text-slate-400' : status === 'success' ? 'text-emerald-600' : status === 'error' ? 'text-red-600' : 'text-slate-400'}`}>
@@ -548,7 +886,9 @@ const App: React.FC = () => {
                           <div className="flex items-center gap-2 pl-2">
                             {status === 'error' && !isExcluded && (
                               <button
-                                onClick={(e) => { e.stopPropagation(); downloadSingleFile(file, idx); }}
+                                onClick={(e) => { e.stopPropagation(); downloadSingleFile(file); }}
+                                aria-label={`Reintentar ${file.label}`}
+                                title={`Reintentar ${file.label}`}
                                 className="p-2 text-red-600 hover:bg-red-100 rounded-lg transition-colors"
                               >
                                 <RotateCcw size={16} />
@@ -582,6 +922,23 @@ const App: React.FC = () => {
           Desarrollado por <span className="text-indigo-600 font-bold">S.Segura-2026</span> con ❤️ para <span className="text-indigo-600 font-bold">Cintia</span>
         </p>
       </footer>
+
+      <AdministrationPanel
+        open={isAdministrationOpen}
+        entries={effectiveEntries}
+        categories={orderedCategories}
+        editedEntryIds={new Set(Object.keys(entryEdits))}
+        persistenceMode={persistenceMode}
+        authEmail={authEmail}
+        googleClientId={import.meta.env.VITE_GOOGLE_CLIENT_ID}
+        saveFeedback={saveFeedback}
+        onGoogleCredential={handleGoogleCredential}
+        onSignOut={() => { setGoogleIdToken(null); setAuthEmail(undefined); setSaveFeedback({ state: 'idle' }); }}
+        onClose={() => setIsAdministrationOpen(false)}
+        onCreateCategory={createPersistentCategory}
+        onSaveEntry={savePersistentEntryEdit}
+        onSetEntryStatus={setPersistentEntryStatus}
+      />
 
       <style>{`
         .custom-scrollbar::-webkit-scrollbar { width: 4px; }

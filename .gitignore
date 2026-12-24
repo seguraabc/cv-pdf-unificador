@@ -26,3 +26,11 @@ dist-ssr
 
 # Vite
 *.tsbuildinfo
+
+# Informes internos de intervención
+INFORME_*.md
+
+# Configuración local de Apps Script / credenciales
+.clasp.json
+*credentials*.json
+*service-account*.json
