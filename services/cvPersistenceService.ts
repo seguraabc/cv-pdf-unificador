@@ -5,8 +5,10 @@ import {
   CategoryOrderCommand,
   CURRICULUM_WRITE_CONTRACT_VERSION,
   EntryUpdateCommand,
+  DocumentOrderCommand,
   PersistenceBootstrap,
   PersistentCategory,
+  PersistentDocumentOrder,
   PersistentSourceEntry,
 } from './persistenceContract';
 
@@ -88,6 +90,10 @@ export function sendCategoryOrder(command: CategoryOrderCommand, idToken: string
   return request<{ catalogVersion: number }>(command, { idToken, fetchImpl });
 }
 
+export function sendDocumentOrder(command: DocumentOrderCommand, idToken: string, fetchImpl?: typeof fetch) {
+  return request<{ categoryUuid: string; version: number }>(command, { idToken, fetchImpl });
+}
+
 export interface HydratedPersistenceState {
   entries: CVEntry[];
   edits: EntryEdits;
@@ -95,6 +101,7 @@ export interface HydratedPersistenceState {
   catalogVersion: number;
   migrationRequired: boolean;
   warnings: string[];
+  documentOrders: PersistentDocumentOrder[];
 }
 
 export function hydratePersistenceState(
@@ -122,16 +129,26 @@ export function hydratePersistenceState(
       status: persistentEdit?.status ?? entry.status ?? 'ACTIVO',
       categoryUuid: persistentEdit?.categoryUuid
         ?? bootstrap.categories.find(category => category.normalizedName === entry.CATEGORIA.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ').toUpperCase())?.uuid,
+      receiptDocumentId: entry.receiptDocumentId,
+      analyticDocumentId: entry.analyticDocumentId,
     };
   });
+  const missingDocumentIdentities = entries.some(entry => (
+    (Boolean(entry['LINK A COMPROBANTE']) && !entry.receiptDocumentId)
+    || (Boolean(entry['LINK ANALITICO']) && !entry.analyticDocumentId)
+  ));
+  const warnings = missingDocumentIdentities && !bootstrap.warnings.includes('UNMAPPED_DOCUMENTS')
+    ? [...bootstrap.warnings, 'UNMAPPED_DOCUMENTS']
+    : bootstrap.warnings;
 
   return {
     entries,
     edits,
     categories: bootstrap.categories.filter(category => category.active),
     catalogVersion: bootstrap.catalogVersion,
-    migrationRequired: bootstrap.migrationRequired,
-    warnings: bootstrap.warnings,
+    migrationRequired: bootstrap.migrationRequired || missingDocumentIdentities,
+    warnings,
+    documentOrders: bootstrap.documentOrders ?? [],
   };
 }
 
@@ -146,5 +163,7 @@ export function sourceEntriesFromBootstrap(sourceEntries: readonly PersistentSou
     FECHA: entry.dateValue,
     'LINK A COMPROBANTE': entry.receiptUrl,
     'LINK ANALITICO': entry.analyticUrl,
+    receiptDocumentId: entry.receiptDocumentUuid,
+    analyticDocumentId: entry.analyticDocumentUuid,
   }));
 }

@@ -3,6 +3,7 @@ import { fetchCVData } from './services/csvService';
 import { mergePDFs, getDirectDownloadUrl, wrapWithProxy } from './services/pdfService';
 import { clearCategoryOrder, loadCategoryOrder, saveCategoryOrder } from './services/categoryOrderService';
 import { getMergeBuffersInOrder, sortDocumentFiles, SortCriteria, SortDirection } from './services/orderingService';
+import { chronologicalDocumentIds, DocumentOrderByCategory, moveVisibleDocument, orderKey } from './services/documentOrderService';
 import { addTemporaryCategory, applyEntryEdits, commitEntryEdit, EntryEditDraft, EntryEdits, isEntryActive } from './services/administrationService';
 import { ACADEMIC_CATEGORY_HIERARCHY, moveCategoryInOrder, normalizeCategoryName, orderCategories } from './config/academicHierarchy';
 import { CVEntry, AppState, DocumentFile, EntryStatus, ProcessingStatus } from './types';
@@ -14,6 +15,7 @@ import {
   sourceEntriesFromBootstrap,
   sendCategoryCreate,
   sendCategoryOrder,
+  sendDocumentOrder,
   sendEntryUpdate,
   verifyGoogleSession,
 } from './services/cvPersistenceService';
@@ -22,6 +24,8 @@ import {
   buildCategoryOrderCommand,
   buildEntryUpdateCommand,
   buildEntryStatusCommand,
+  buildDocumentOrderCommand,
+  isPermanentUuid,
   PersistentCategory,
 } from './services/persistenceContract';
 import {
@@ -55,6 +59,37 @@ import {
 
 const SPECIAL_CATEGORIES = ['FORMACION DE POSGRADO', 'FORMACION DE GRADO'];
 
+function entryDocuments(entry: CVEntry, entryIndex: number): DocumentFile[] {
+  const documents: DocumentFile[] = [];
+  if (entry['LINK A COMPROBANTE']) {
+    documents.push({
+      url: entry['LINK A COMPROBANTE'],
+      label: SPECIAL_CATEGORIES.includes(normalizeCategoryName(entry.CATEGORIA)) ? `${entry.TITULO} (Tít.)` : entry.TITULO,
+      id: entry.receiptDocumentId ?? `${entry.id}-tit`,
+      originalIndex: entryIndex * 2,
+      fecha: entry.FECHA || '',
+      categoria: entry.CATEGORIA,
+      entryUuid: entry.persistentId,
+      entryId: entry.id,
+      documentType: 'COMPROBANTE',
+    });
+  }
+  if (SPECIAL_CATEGORIES.includes(normalizeCategoryName(entry.CATEGORIA)) && entry['LINK ANALITICO']) {
+    documents.push({
+      url: entry['LINK ANALITICO'],
+      label: `${entry.TITULO} (Analit.)`,
+      id: entry.analyticDocumentId ?? `${entry.id}-ana`,
+      originalIndex: entryIndex * 2 + 1,
+      fecha: entry.FECHA || '',
+      categoria: entry.CATEGORIA,
+      entryUuid: entry.persistentId,
+      entryId: entry.id,
+      documentType: 'ANALITICO',
+    });
+  }
+  return documents;
+}
+
 const App: React.FC = () => {
   const [entries, setEntries] = useState<CVEntry[]>([]);
   const [appState, setAppState] = useState<AppState>(AppState.IDLE);
@@ -70,7 +105,9 @@ const App: React.FC = () => {
 
   const [sortCriteria, setSortCriteria] = useState<SortCriteria>('academico');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
-  const [manualOrderIds, setManualOrderIds] = useState<string[]>([]);
+  const [manualOrderIdsByCategory, setManualOrderIdsByCategory] = useState<DocumentOrderByCategory>({});
+  const [documentOrderVersions, setDocumentOrderVersions] = useState<Record<string, number>>({});
+  const [orderSaveFeedback, setOrderSaveFeedback] = useState<SaveFeedback>({ state: 'idle' });
   const [customCategoryOrder, setCustomCategoryOrder] = useState<string[] | null>(() => loadCategoryOrder());
   const [isReorderingCategories, setIsReorderingCategories] = useState(false);
   const [categoryOrderDraft, setCategoryOrderDraft] = useState<string[]>([]);
@@ -93,6 +130,12 @@ const App: React.FC = () => {
     };
   }, [mergedPdfUrl]);
 
+  useEffect(() => {
+    if (orderSaveFeedback.state !== 'saved') return;
+    const timeout = window.setTimeout(() => setOrderSaveFeedback({ state: 'idle' }), 2500);
+    return () => window.clearTimeout(timeout);
+  }, [orderSaveFeedback]);
+
   const loadData = async () => {
     setAppState(AppState.LOADING_CSV);
     setError(null);
@@ -109,6 +152,17 @@ const App: React.FC = () => {
         loadedEdits = hydrated.edits;
         setPersistentCategories(hydrated.categories);
         setCatalogVersion(hydrated.catalogVersion);
+        const categoryNameByUuid = new Map(hydrated.categories.map(category => [category.uuid, category.normalizedName]));
+        const hydratedOrders: DocumentOrderByCategory = {};
+        const hydratedVersions: Record<string, number> = {};
+        (hydrated.documentOrders ?? []).forEach(order => {
+          const categoryName = categoryNameByUuid.get(order.categoryUuid);
+          if (categoryName) hydratedOrders[categoryName] = [...order.documentUuids];
+          hydratedVersions[order.categoryUuid] = order.version;
+        });
+        setManualOrderIdsByCategory(hydratedOrders);
+        setDocumentOrderVersions(hydratedVersions);
+        setSortCriteria('academico');
         const persistedOrder = hydrated.categories
           .slice().sort((left, right) => left.academicOrder - right.academicOrder)
           .map(category => category.normalizedName);
@@ -120,6 +174,9 @@ const App: React.FC = () => {
         loadedEntries = await fetchCVData();
         setPersistentCategories([]);
         setCatalogVersion(0);
+        setManualOrderIdsByCategory({});
+        setDocumentOrderVersions({});
+        setSortCriteria('academico');
         setCustomCategoryOrder(loadCategoryOrder());
         setPersistenceMode('unavailable');
       }
@@ -343,28 +400,23 @@ const App: React.FC = () => {
     }
   };
 
-  const rawFiles = useMemo(() => {
-    const list: DocumentFile[] = [];
-    if (selectedCategories.length === 0) return list;
+  const allDocumentFiles = useMemo(
+    () => effectiveEntries.flatMap((entry, entryIndex) => entryDocuments(entry, entryIndex)),
+    [effectiveEntries],
+  );
 
-    effectiveEntries.forEach((entry, entryIndex) => {
-      if (!isEntryActive(entry)) return;
-      if (!selectedCategories.includes(entry.CATEGORIA)) return;
-      const isSpecial = SPECIAL_CATEGORIES.includes(normalizeCategoryName(entry.CATEGORIA));
-      if (isSpecial) {
-        const selection = subSelection[entry.id];
-        if (selection?.titulo && entry["LINK A COMPROBANTE"]) {
-          list.push({ url: entry["LINK A COMPROBANTE"], label: `${entry.TITULO} (Tít.)`, id: `${entry.id}-tit`, originalIndex: entryIndex * 2, fecha: entry.FECHA || '', categoria: entry.CATEGORIA });
-        }
-        if (selection?.analitico && entry["LINK ANALITICO"]) {
-          list.push({ url: entry["LINK ANALITICO"], label: `${entry.TITULO} (Analit.)`, id: `${entry.id}-ana`, originalIndex: entryIndex * 2 + 1, fecha: entry.FECHA || '', categoria: entry.CATEGORIA });
-        }
-      } else if (entry["LINK A COMPROBANTE"]) {
-        list.push({ url: entry["LINK A COMPROBANTE"], label: entry.TITULO, id: entry.id, originalIndex: entryIndex * 2, fecha: entry.FECHA || '', categoria: entry.CATEGORIA });
-      }
+  const rawFiles = useMemo(() => {
+    if (selectedCategories.length === 0) return [];
+    const activeEntryIds = new Set(effectiveEntries.filter(isEntryActive).map(entry => entry.id));
+    return allDocumentFiles.filter(file => {
+      if (!activeEntryIds.has(file.entryId)) return false;
+      if (!selectedCategories.includes(file.categoria)) return false;
+      if (!SPECIAL_CATEGORIES.includes(normalizeCategoryName(file.categoria))) return true;
+      const entry = effectiveEntries.find(item => item.id === file.entryId);
+      const selection = entry ? subSelection[entry.id] : undefined;
+      return file.documentType === 'COMPROBANTE' ? Boolean(selection?.titulo) : Boolean(selection?.analitico);
     });
-    return list;
-  }, [effectiveEntries, selectedCategories, subSelection]);
+  }, [allDocumentFiles, effectiveEntries, selectedCategories, subSelection]);
 
   const filesToDownload = useMemo(() => {
     return sortDocumentFiles({
@@ -372,21 +424,87 @@ const App: React.FC = () => {
       criteria: sortCriteria,
       direction: sortDirection,
       categoryOrder: orderedCategories,
-      manualOrderIds,
+      manualOrderIdsByCategory,
     });
-  }, [rawFiles, sortCriteria, sortDirection, orderedCategories, manualOrderIds]);
+  }, [rawFiles, sortCriteria, sortDirection, orderedCategories, manualOrderIdsByCategory]);
 
-  const moveFile = (id: string, direction: 'up' | 'down') => {
-    const currentOrder = filesToDownload.map(f => f.id);
-    const index = currentOrder.indexOf(id);
-    const swapIndex = direction === 'up' ? index - 1 : index + 1;
+  const persistDocumentOrder = async (category: string, documentUuids: readonly string[]) => {
+    const token = requireAuthorizedPersistence();
+    const normalizedCategory = orderKey(category);
+    const persistentCategory = persistentCategories.find(item => item.normalizedName === normalizedCategory);
+    if (!persistentCategory) throw new Error('La categoría no tiene un UUID permanente. Actualizá los datos.');
+    if (!documentUuids.every(isPermanentUuid)) throw new Error('Hay PDF sin UUID permanente. Ejecutá la sincronización de Apps Script y actualizá los datos.');
+    const command = buildDocumentOrderCommand(
+      persistentCategory.uuid,
+      documentUuids,
+      crypto.randomUUID(),
+      documentOrderVersions[persistentCategory.uuid] ?? 0,
+    );
+    const response = await sendDocumentOrder(command, token);
+    setDocumentOrderVersions(current => ({ ...current, [persistentCategory.uuid]: response.data.version }));
+  };
 
-    if (swapIndex < 0 || swapIndex >= currentOrder.length) return;
+  const moveFile = async (id: string, direction: 'up' | 'down') => {
+    if (orderSaveFeedback.state === 'saving') return;
+    const file = filesToDownload.find(item => item.id === id);
+    if (!file) return;
+    const category = orderKey(file.categoria);
+    const visibleOrderIds = filesToDownload.filter(item => orderKey(item.categoria) === category).map(item => item.id);
+    const allDocumentIds = chronologicalDocumentIds(allDocumentFiles.filter(item => orderKey(item.categoria) === category));
+    const previousOrder = manualOrderIdsByCategory[category] ?? [];
+    const nextOrder = moveVisibleDocument({
+      savedOrderIds: previousOrder,
+      visibleOrderIds,
+      allDocumentIds,
+      documentId: id,
+      direction,
+    });
+    if (!nextOrder) return;
 
-    [currentOrder[index], currentOrder[swapIndex]] = [currentOrder[swapIndex], currentOrder[index]];
-    setManualOrderIds(currentOrder);
-    setSortCriteria('manual');
+    setManualOrderIdsByCategory(current => ({ ...current, [category]: nextOrder }));
+    setSortCriteria('academico');
+    setOrderSaveFeedback({ state: 'saving' });
     invalidateMergedPdf();
+    try {
+      await persistDocumentOrder(file.categoria, nextOrder);
+      setOrderSaveFeedback({ state: 'saved', message: `Orden de ${file.categoria} guardado.` });
+    } catch (reason) {
+      setManualOrderIdsByCategory(current => ({ ...current, [category]: [...previousOrder] }));
+      setOrderSaveFeedback({ state: 'error', message: reason instanceof Error ? reason.message : 'No se pudo guardar el orden.' });
+    }
+  };
+
+  const resetSelectedCategoryOrders = async () => {
+    if (orderSaveFeedback.state === 'saving') return;
+    const categoriesToReset = selectedCategories.filter(category => (
+      allDocumentFiles.some(file => orderKey(file.categoria) === orderKey(category))
+    ));
+    if (!categoriesToReset.length) return;
+    const previousOrders = manualOrderIdsByCategory;
+    const nextOrders = { ...previousOrders };
+    categoriesToReset.forEach(category => {
+      nextOrders[orderKey(category)] = chronologicalDocumentIds(
+        allDocumentFiles.filter(file => orderKey(file.categoria) === orderKey(category)),
+      );
+    });
+    setManualOrderIdsByCategory(nextOrders);
+    setSortCriteria('academico');
+    setOrderSaveFeedback({ state: 'saving' });
+    invalidateMergedPdf();
+    let savedCategories = 0;
+    try {
+      for (const category of categoriesToReset) {
+        await persistDocumentOrder(category, nextOrders[orderKey(category)]);
+        savedCategories += 1;
+      }
+      setOrderSaveFeedback({ state: 'saved', message: categoriesToReset.length === 1
+        ? `Orden cronológico de ${categoriesToReset[0]} restaurado.`
+        : 'Órdenes cronológicos restaurados.' });
+    } catch (reason) {
+      if (savedCategories > 0) await loadData();
+      else setManualOrderIdsByCategory(previousOrders);
+      setOrderSaveFeedback({ state: 'error', message: reason instanceof Error ? reason.message : 'No se pudo restablecer el orden.' });
+    }
   };
 
   const toggleFileSelection = (id: string) => {
@@ -743,6 +861,7 @@ const App: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => changeSortCriteria('academico')}
+                    aria-pressed={sortCriteria === 'academico'}
                     disabled={appState === AppState.PROCESSING_PDFS}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${sortCriteria === 'academico' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
                   >
@@ -750,7 +869,17 @@ const App: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => { void resetSelectedCategoryOrders(); }}
+                    disabled={appState === AppState.PROCESSING_PDFS || orderSaveFeedback.state === 'saving' || selectedCategories.length === 0}
+                    title="Restablecer el orden cronológico dentro de las categorías seleccionadas"
+                    className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 bg-white text-slate-500 border border-slate-200 hover:border-indigo-300 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <RotateCcw size={14} /> RESTABLECER
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => changeSortCriteria('original')}
+                    aria-pressed={sortCriteria === 'original'}
                     disabled={appState === AppState.PROCESSING_PDFS}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${sortCriteria === 'original' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
                   >
@@ -759,6 +888,7 @@ const App: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => changeSortCriteria('fecha')}
+                    aria-pressed={sortCriteria === 'fecha'}
                     disabled={appState === AppState.PROCESSING_PDFS}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${sortCriteria === 'fecha' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
                   >
@@ -767,16 +897,12 @@ const App: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => changeSortCriteria('titulo')}
+                    aria-pressed={sortCriteria === 'titulo'}
                     disabled={appState === AppState.PROCESSING_PDFS}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed ${sortCriteria === 'titulo' ? 'bg-indigo-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-200 hover:border-indigo-300'}`}
                   >
                     <TypeIcon size={14} /> TÍTULO
                   </button>
-                  {sortCriteria === 'manual' && (
-                    <span className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-100 text-amber-700 border border-amber-200 flex items-center gap-1.5">
-                      <ArrowUp size={14} /> MANUAL
-                    </span>
-                  )}
                 </div>
 
                 <div className="flex gap-2 items-center">
@@ -794,7 +920,7 @@ const App: React.FC = () => {
                       onClick={() => changeSortDirection('asc')}
                       disabled={sortCriteria === 'academico' || sortCriteria === 'manual' || appState === AppState.PROCESSING_PDFS}
                       aria-label="Orden ascendente"
-                      title={sortCriteria === 'academico' ? 'El orden académico usa fechas descendentes' : 'Orden ascendente'}
+                      title={sortCriteria === 'academico' ? 'El orden académico prioriza el orden personalizado y usa la fecha para documentos nuevos' : 'Orden ascendente'}
                       className={`p-1.5 rounded transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${sortDirection === 'asc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
                     >
                       <SortAsc size={16} />
@@ -804,7 +930,7 @@ const App: React.FC = () => {
                       onClick={() => changeSortDirection('desc')}
                       disabled={sortCriteria === 'academico' || sortCriteria === 'manual' || appState === AppState.PROCESSING_PDFS}
                       aria-label="Orden descendente"
-                      title={sortCriteria === 'academico' ? 'El orden académico usa fechas descendentes' : 'Orden descendente'}
+                      title={sortCriteria === 'academico' ? 'El orden académico prioriza el orden personalizado y usa la fecha para documentos nuevos' : 'Orden descendente'}
                       className={`p-1.5 rounded transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${sortDirection === 'desc' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}
                     >
                       <SortDesc size={16} />
@@ -812,6 +938,18 @@ const App: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              {orderSaveFeedback.state !== 'idle' && (
+                <div
+                  role={orderSaveFeedback.state === 'error' ? 'alert' : 'status'}
+                  aria-live={orderSaveFeedback.state === 'error' ? 'assertive' : 'polite'}
+                  className={`px-6 py-2 border-b text-xs font-bold ${orderSaveFeedback.state === 'error'
+                    ? 'bg-red-50 text-red-700 border-red-100'
+                    : 'bg-indigo-50 text-indigo-700 border-indigo-100'}`}
+                >
+                  {orderSaveFeedback.state === 'saving' ? 'Guardando orden…' : orderSaveFeedback.message}
+                </div>
+              )}
 
               <div className="p-6 flex-1 overflow-y-auto custom-scrollbar">
                 {filesToDownload.length === 0 ? (
@@ -826,6 +964,9 @@ const App: React.FC = () => {
                       const isDownloaded = !!downloadedBuffers[file.id];
                       const status = isDownloaded ? 'success' : (proc?.status || 'pending');
                       const isExcluded = excludedFileIds.has(file.id);
+                      const categoryFiles = filesToDownload.filter(item => orderKey(item.categoria) === orderKey(file.categoria));
+                      const categoryIndex = categoryFiles.findIndex(item => item.id === file.id);
+                      const orderIsSaving = orderSaveFeedback.state === 'saving';
 
                       return (
                         <div
@@ -843,20 +984,22 @@ const App: React.FC = () => {
                           <div className="flex items-center gap-3 overflow-hidden flex-grow">
                             <div className="flex flex-col gap-0.5 shrink-0">
                               <button
-                                onClick={(e) => { e.stopPropagation(); moveFile(file.id, 'up'); }}
-                                disabled={idx === 0 || appState === AppState.PROCESSING_PDFS}
-                                aria-label={`Subir ${file.label}`}
-                                title={`Subir ${file.label}`}
-                                className={`p-0.5 rounded transition-colors ${idx === 0 || appState === AppState.PROCESSING_PDFS ? 'text-slate-200 cursor-not-allowed' : 'text-slate-400 hover:bg-slate-200 hover:text-slate-700'}`}
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); void moveFile(file.id, 'up'); }}
+                                disabled={categoryIndex === 0 || appState === AppState.PROCESSING_PDFS || orderIsSaving}
+                                aria-label={`Subir ${file.label} dentro de ${file.categoria}`}
+                                title={`Subir dentro de ${file.categoria}`}
+                                className={`p-1 min-w-6 min-h-6 rounded transition-colors ${categoryIndex === 0 || appState === AppState.PROCESSING_PDFS || orderIsSaving ? 'text-slate-200 cursor-not-allowed' : 'text-slate-400 hover:bg-slate-200 hover:text-slate-700'}`}
                               >
                                 <ArrowUp size={14} strokeWidth={3} />
                               </button>
                               <button
-                                onClick={(e) => { e.stopPropagation(); moveFile(file.id, 'down'); }}
-                                disabled={idx === filesToDownload.length - 1 || appState === AppState.PROCESSING_PDFS}
-                                aria-label={`Bajar ${file.label}`}
-                                title={`Bajar ${file.label}`}
-                                className={`p-0.5 rounded transition-colors ${idx === filesToDownload.length - 1 || appState === AppState.PROCESSING_PDFS ? 'text-slate-200 cursor-not-allowed' : 'text-slate-400 hover:bg-slate-200 hover:text-slate-700'}`}
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); void moveFile(file.id, 'down'); }}
+                                disabled={categoryIndex === categoryFiles.length - 1 || appState === AppState.PROCESSING_PDFS || orderIsSaving}
+                                aria-label={`Bajar ${file.label} dentro de ${file.categoria}`}
+                                title={`Bajar dentro de ${file.categoria}`}
+                                className={`p-1 min-w-6 min-h-6 rounded transition-colors ${categoryIndex === categoryFiles.length - 1 || appState === AppState.PROCESSING_PDFS || orderIsSaving ? 'text-slate-200 cursor-not-allowed' : 'text-slate-400 hover:bg-slate-200 hover:text-slate-700'}`}
                               >
                                 <ArrowDown size={14} strokeWidth={3} />
                               </button>

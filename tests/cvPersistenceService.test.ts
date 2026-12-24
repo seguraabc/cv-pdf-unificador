@@ -17,6 +17,7 @@ describe('hidratación de persistencia', () => {
       dateValue: '2026-12',
       receiptUrl: '',
       analyticUrl: '',
+      receiptDocumentUuid: '33333333-3333-4333-8333-333333333333',
     }]);
     expect(entries).toEqual([expect.objectContaining({
       id: '11111111-1111-4111-8111-111111111111',
@@ -26,6 +27,7 @@ describe('hidratación de persistencia', () => {
       TITULO: 'Antecedente de prueba',
       FECHA: '2026-12',
       status: 'ACTIVO',
+      receiptDocumentId: '33333333-3333-4333-8333-333333333333',
     })]);
   });
 
@@ -49,5 +51,24 @@ describe('hidratación de persistencia', () => {
     const state = hydratePersistenceState([ENTRY], { contractVersion: 1, migrationRequired: true, catalogVersion: 0, warnings: [], identities: [], categories: [], edits: [] });
     expect(state.entries[0].persistentId).toBeUndefined();
     expect(state.entries[0].status).toBe('ACTIVO');
+  });
+
+  it('recupera el orden permanente recibido desde Sheets para cualquier dispositivo', () => {
+    const state = hydratePersistenceState([{ ...ENTRY, 'LINK A COMPROBANTE': 'https://example.test/pdf', receiptDocumentId: '33333333-3333-4333-8333-333333333333' }], {
+      contractVersion: 1,
+      migrationRequired: false,
+      catalogVersion: 1,
+      warnings: [],
+      identities: [{ sourceKey: 'v1:source', entryUuid: '11111111-1111-4111-8111-111111111111' }],
+      categories: [{ uuid: '22222222-2222-4222-8222-222222222222', name: 'Formación', normalizedName: 'FORMACION', academicOrder: 0, active: true, version: 1 }],
+      edits: [],
+      documentOrders: [{
+        categoryUuid: '22222222-2222-4222-8222-222222222222',
+        documentUuids: ['33333333-3333-4333-8333-333333333333'],
+        version: 4,
+      }],
+    });
+    expect(state.documentOrders).toEqual([expect.objectContaining({ version: 4 })]);
+    expect(state.migrationRequired).toBe(false);
   });
 });

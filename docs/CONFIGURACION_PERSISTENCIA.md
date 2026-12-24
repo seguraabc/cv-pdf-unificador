@@ -42,7 +42,8 @@ emisor, audiencia, vencimiento, `email_verified` y pertenencia exacta a
    todo lo que no lleve HMAC válido, timestamp dentro de cinco minutos y nonce
    no reutilizado. Copiar la URL `/exec` únicamente a variables server-side.
 
-No publicar `Identidades`, `Ediciones`, `Categorias` ni `Operaciones` como CSV.
+No publicar `Identidades`, `Ediciones`, `Categorias`, `Documentos`,
+`OrdenAntecedentes` ni `Operaciones` como CSV.
 
 `Ediciones` usa el siguiente esquema, creado automáticamente por la migración:
 
@@ -56,6 +57,27 @@ evento se interpreta como `ACTIVO`, de modo que la incorporación del archivo
 lógico no exige reescribir antecedentes existentes. Archivar agrega una nueva
 instantánea al ledger: no elimina la fila original ni ningún PDF de Drive.
 
+`Documentos` usa el siguiente esquema:
+
+```text
+document_uuid, entry_uuid, document_type, source_url, active, created_at,
+updated_at
+```
+
+`document_type` distingue `COMPROBANTE` y `ANALITICO`; cada fila recibe un UUID
+v4 propio y permanente. `OrdenAntecedentes` es append-only y guarda una
+instantánea versionada por categoría:
+
+```text
+event_uuid, category_uuid, order_json, version, actor, idempotency_key,
+created_at
+```
+
+`order_json` contiene exclusivamente UUID de `Documentos`. El modo ACADÉMICO
+ordena primero las categorías según `Categorias.academic_order`, luego respeta
+esta secuencia y usa fecha descendente sólo para PDF nuevos que aún no aparecen
+en la instantánea guardada.
+
 ## 3. Ensayar la migración con datos sintéticos
 
 Ejecutar en este orden desde el editor de Apps Script:
@@ -67,8 +89,9 @@ Ejecutar en este orden desde el editor de Apps Script:
    `backupId` y un `confirmationToken` de un solo uso. Verificar manualmente que
    la copia abre y conserva todas las pestañas y fórmulas.
 3. `executeUuidMigration('confirmationToken')` — crea las pestañas internas,
-   asigna UUID v4 a cada huella original y carga el catálogo en orden académico.
-   No escribe UUID ni ediciones en las pestañas originales.
+   asigna UUID v4 a cada huella original, UUID v4 distintos a cada comprobante
+   y analítico, y carga el catálogo en orden académico. No escribe UUID ni
+   ediciones en las pestañas originales.
 4. Volver a ejecutar `previewUuidMigration()` — `toCreate` debe ser `0`.
 5. Ejecutar `installMaintenanceTriggers()` — instala un trigger al enviar el
    formulario y otro horario de respaldo. Ambos escanean huellas nuevas; no
@@ -85,6 +108,22 @@ y validada por el script actual.
 La huella SHA-256 se usa solo para vincular la fuente inmutable con su UUID. Las
 ediciones posteriores viven como eventos append-only en `Ediciones`; por eso no
 alteran la huella ni `Consolidado`.
+
+### Actualización incremental de una instalación ya migrada
+
+No se vuelve a ejecutar `executeUuidMigration`. Copiar únicamente las versiones
+actuales de `Config.gs`, `Code.gs` y `Migration.gs` al proyecto vinculado y,
+antes de publicar una nueva versión del Web App, ejecutar manualmente
+`synchronizeNewAntecedentUuids()` sobre una copia de la planilla. La función:
+
+- crea `Documentos` y `OrdenAntecedentes` con cabeceras verificadas;
+- asigna UUID a comprobantes y analíticos existentes sin tocar sus archivos;
+- conserva los UUID de documentos ya registrados;
+- deja `OrdenAntecedentes` vacío hasta el primer movimiento o restablecimiento.
+
+Revisar que `documentsCreated` coincida con la cantidad de enlaces PDF vigentes.
+Después repetir el ensayo funcional y recién entonces crear una nueva versión
+del despliegue. Guardar los archivos en el editor no actualiza el `/exec` activo.
 
 ## 4. Configurar local sin Vercel CLI
 
@@ -130,6 +169,15 @@ Pruebas manuales mínimas sobre la copia:
    documento original de Drive.
 8. Restaurarlo: debe volver a la unificación con el mismo UUID y una versión
    incrementada. Repetir en otro navegador para verificar persistencia.
+9. En una categoría con dos o más PDF, usar una flecha. Debe agregarse una fila
+   a `OrdenAntecedentes`, mostrarse la confirmación discreta y conservarse el
+   orden al recargar y en otro navegador.
+10. En Formación de Grado/Posgrado, comprobar que título y analítico tengan UUID
+    distintos en `Documentos` y que ambos mantengan su posición relativa.
+11. Incorporar un antecedente, ejecutar la sincronización y actualizar la app:
+    el nuevo PDF debe aparecer después del tramo personalizado sin alterar las
+    posiciones guardadas. **RESTABLECER** debe reconstruir la secuencia
+    cronológica de cada categoría seleccionada.
 
 ## 5. Variables de Vercel
 

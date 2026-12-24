@@ -46,6 +46,23 @@ describe('frontera server-side de persistencia', () => {
     expect(validateClientCommand({ ...base, changes: { ...base.changes, status: 'ARCHIVADO' } })).toMatchObject({ action: 'entry.update' });
   });
 
+  it('valida el orden por UUID de categoría y de cada PDF', () => {
+    const command = {
+      contractVersion: 1,
+      action: 'document.order',
+      categoryUuid: '123e4567-e89b-42d3-a456-426614174000',
+      idempotencyKey: '123e4567-e89b-42d3-b456-426614174001',
+      documentUuids: [
+        '123e4567-e89b-42d3-a456-426614174002',
+        '123e4567-e89b-42d3-a456-426614174003',
+      ],
+      expectedVersion: 2,
+    };
+    expect(validateClientCommand(command)).toEqual(command);
+    expect(() => validateClientCommand({ ...command, documentUuids: [command.documentUuids[0], command.documentUuids[0]] }))
+      .toThrowError(expect.objectContaining({ code: 'INVALID_DOCUMENT_ORDER' }));
+  });
+
   it('falla de forma cerrada si no se configuraron orígenes de escritura', () => {
     expect(() => assertAllowedOrigin('http://localhost:3000', new Set())).toThrowError(expect.objectContaining({ code: 'ORIGIN_CONFIGURATION_MISSING' }));
     expect(() => assertAllowedOrigin('https://host-no-autorizado.example', new Set(['https://app.example']))).toThrowError(expect.objectContaining({ code: 'ORIGIN_NOT_ALLOWED' }));

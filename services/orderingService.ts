@@ -10,7 +10,7 @@ interface SortDocumentFilesOptions {
   criteria: SortCriteria;
   direction: SortDirection;
   categoryOrder: readonly string[];
-  manualOrderIds: readonly string[];
+  manualOrderIdsByCategory: Readonly<Record<string, readonly string[]>>;
 }
 
 export function sortDocumentFiles({
@@ -18,25 +18,40 @@ export function sortDocumentFiles({
   criteria,
   direction,
   categoryOrder,
-  manualOrderIds,
+  manualOrderIdsByCategory,
 }: SortDocumentFilesOptions): DocumentFile[] {
   const sorted = [...files];
   const categoryRank = new Map(
     categoryOrder.map((category, index) => [normalizeCategoryName(category), index]),
   );
-  const manualRank = new Map(manualOrderIds.map((id, index) => [id, index]));
+  const manualRanks = new Map(Object.entries(manualOrderIdsByCategory).map(([category, ids]) => [
+    normalizeCategoryName(category),
+    new Map(ids.map((id, index) => [id, index])),
+  ]));
 
   sorted.sort((left, right) => {
     if (criteria === 'manual') {
-      const leftRank = manualRank.get(left.id) ?? Number.POSITIVE_INFINITY;
-      const rightRank = manualRank.get(right.id) ?? Number.POSITIVE_INFINITY;
-      return leftRank - rightRank || left.originalIndex - right.originalIndex;
+      const leftCategoryName = normalizeCategoryName(left.categoria);
+      const rightCategoryName = normalizeCategoryName(right.categoria);
+      const leftCategory = categoryRank.get(leftCategoryName) ?? Number.POSITIVE_INFINITY;
+      const rightCategory = categoryRank.get(rightCategoryName) ?? Number.POSITIVE_INFINITY;
+      const leftRank = manualRanks.get(leftCategoryName)?.get(left.id) ?? Number.POSITIVE_INFINITY;
+      const rightRank = manualRanks.get(rightCategoryName)?.get(right.id) ?? Number.POSITIVE_INFINITY;
+      return leftCategory - rightCategory
+        || leftRank - rightRank
+        || compareCVDates(left.fecha, right.fecha, 'desc')
+        || left.originalIndex - right.originalIndex;
     }
 
     if (criteria === 'academico') {
-      const leftCategory = categoryRank.get(normalizeCategoryName(left.categoria)) ?? Number.POSITIVE_INFINITY;
-      const rightCategory = categoryRank.get(normalizeCategoryName(right.categoria)) ?? Number.POSITIVE_INFINITY;
+      const leftCategoryName = normalizeCategoryName(left.categoria);
+      const rightCategoryName = normalizeCategoryName(right.categoria);
+      const leftCategory = categoryRank.get(leftCategoryName) ?? Number.POSITIVE_INFINITY;
+      const rightCategory = categoryRank.get(rightCategoryName) ?? Number.POSITIVE_INFINITY;
+      const leftRank = manualRanks.get(leftCategoryName)?.get(left.id) ?? Number.POSITIVE_INFINITY;
+      const rightRank = manualRanks.get(rightCategoryName)?.get(right.id) ?? Number.POSITIVE_INFINITY;
       return leftCategory - rightCategory
+        || leftRank - rightRank
         || compareCVDates(left.fecha, right.fecha, 'desc')
         || left.originalIndex - right.originalIndex;
     }

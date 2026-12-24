@@ -38,6 +38,8 @@ function executeUuidMigration(confirmationToken) {
     const identities = ensureInternalSheet_(CV_CONFIG.sheets.identities, CV_CONFIG.headers.identities);
     ensureInternalSheet_(CV_CONFIG.sheets.edits, CV_CONFIG.headers.edits);
     ensureInternalSheet_(CV_CONFIG.sheets.operations, CV_CONFIG.headers.operations);
+    const documents = ensureInternalSheet_(CV_CONFIG.sheets.documents, CV_CONFIG.headers.documents);
+    ensureInternalSheet_(CV_CONFIG.sheets.documentOrders, CV_CONFIG.headers.documentOrders);
     const categories = ensureInternalSheet_(CV_CONFIG.sheets.categories, CV_CONFIG.headers.categories);
     const knownKeys = new Set(readObjects_(identities, CV_CONFIG.headers.identities).map(row => row.source_key));
     let identitiesCreated = 0;
@@ -48,10 +50,11 @@ function executeUuidMigration(confirmationToken) {
       }
     });
     const createdCategories = ensureCategoriesForRecords_(categories, records, true);
+    const documentsCreated = ensureDocumentsForRecords_(documents, identities, records);
     if (getCatalogVersion_() === 0) setCatalogVersion_(1);
     properties.setProperty(CV_CONFIG.properties.migrationCompletedAt, new Date().toISOString());
     properties.deleteProperty(CV_CONFIG.properties.migrationToken);
-    return { backupId, identitiesCreated, categoriesCreated: createdCategories, completedAt: new Date().toISOString() };
+    return { backupId, identitiesCreated, categoriesCreated: createdCategories, documentsCreated, completedAt: new Date().toISOString() };
   });
 }
 
@@ -84,6 +87,8 @@ function synchronizeNewAntecedentUuids() {
   return withWriteLock_(() => {
     const identities = ensureInternalSheet_(CV_CONFIG.sheets.identities, CV_CONFIG.headers.identities);
     const categories = ensureInternalSheet_(CV_CONFIG.sheets.categories, CV_CONFIG.headers.categories);
+    const documents = ensureInternalSheet_(CV_CONFIG.sheets.documents, CV_CONFIG.headers.documents);
+    ensureInternalSheet_(CV_CONFIG.sheets.documentOrders, CV_CONFIG.headers.documentOrders);
     const known = new Set(readObjects_(identities, CV_CONFIG.headers.identities).map(row => row.source_key));
     let created = 0;
     records.forEach(record => {
@@ -93,12 +98,44 @@ function synchronizeNewAntecedentUuids() {
       }
     });
     const categoriesCreated = ensureCategoriesForRecords_(categories, records, false);
+    const documentsCreated = ensureDocumentsForRecords_(documents, identities, records);
     if (categoriesCreated) {
       setCatalogVersion_(getCatalogVersion_() + 1);
       syncCategoriesWithForm_();
     }
-    return { created, categoriesCreated, total: known.size };
+    return { created, categoriesCreated, documentsCreated, total: known.size };
   });
+}
+
+function ensureDocumentsForRecords_(sheet, identitiesSheet, records) {
+  const identities = readObjects_(identitiesSheet, CV_CONFIG.headers.identities);
+  const entryUuidBySourceKey = Object.fromEntries(identities.map(row => [row.source_key, row.entry_uuid]));
+  const desired = new Map();
+  records.forEach(record => {
+    const entryUuid = entryUuidBySourceKey[record.sourceKey];
+    if (!entryUuid) return;
+    if (record.fields.receiptUrl) desired.set(`${entryUuid}|COMPROBANTE`, { entryUuid, type: 'COMPROBANTE', url: record.fields.receiptUrl });
+    if (record.fields.analyticUrl) desired.set(`${entryUuid}|ANALITICO`, { entryUuid, type: 'ANALITICO', url: record.fields.analyticUrl });
+  });
+  const existing = readObjects_(sheet, CV_CONFIG.headers.documents);
+  const existingByKey = new Map(existing.map((row, index) => [`${row.entry_uuid}|${row.document_type}`, { row, sheetRow: index + 2 }]));
+  let created = 0;
+  existingByKey.forEach((item, key) => {
+    const next = desired.get(key);
+    sheet.getRange(item.sheetRow, 4, 1, 4).setValues([[
+      next ? next.url : item.row.source_url,
+      Boolean(next),
+      item.row.created_at,
+      new Date().toISOString(),
+    ]]);
+  });
+  desired.forEach((item, key) => {
+    if (existingByKey.has(key)) return;
+    const now = new Date().toISOString();
+    sheet.appendRow([Utilities.getUuid(), item.entryUuid, item.type, item.url, true, now, now]);
+    created += 1;
+  });
+  return created;
 }
 
 function installMaintenanceTriggers() {

@@ -38,6 +38,14 @@ export interface PersistentSourceEntry {
   dateValue: string;
   receiptUrl: string;
   analyticUrl: string;
+  receiptDocumentUuid?: string;
+  analyticDocumentUuid?: string;
+}
+
+export interface PersistentDocumentOrder {
+  categoryUuid: string;
+  documentUuids: string[];
+  version: number;
 }
 
 export interface PersistenceBootstrap {
@@ -48,6 +56,8 @@ export interface PersistenceBootstrap {
   categories: PersistentCategory[];
   /** Ausente en despliegues anteriores; el cliente conserva un fallback temporal al CSV. */
   sourceEntries?: PersistentSourceEntry[];
+  /** Orden permanente de documentos dentro de cada categoría. */
+  documentOrders?: PersistentDocumentOrder[];
   catalogVersion: number;
   warnings: string[];
 }
@@ -104,11 +114,21 @@ export interface CategoryOrderCommand {
   categoryUuids: string[];
 }
 
+export interface DocumentOrderCommand {
+  contractVersion: typeof CURRICULUM_WRITE_CONTRACT_VERSION;
+  action: 'document.order';
+  idempotencyKey: string;
+  categoryUuid: string;
+  documentUuids: string[];
+  expectedVersion: number;
+}
+
 export interface CurriculumPersistencePort {
   updateEntry(command: EntryUpdateCommand): Promise<void>;
   createCategory(command: CategoryCreateCommand): Promise<void>;
   syncFormCategories(command: FormCategorySyncCommand): Promise<void>;
   saveCategoryOrder(command: CategoryOrderCommand): Promise<void>;
+  saveDocumentOrder(command: DocumentOrderCommand): Promise<void>;
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -220,5 +240,32 @@ export function buildCategoryCreateCommand(
       academicOrder,
       active: true,
     },
+  };
+}
+
+export function buildDocumentOrderCommand(
+  categoryUuid: string,
+  documentUuids: readonly string[],
+  idempotencyKey: string,
+  expectedVersion: number,
+): DocumentOrderCommand {
+  if (!isPermanentUuid(categoryUuid)
+    || !isPermanentUuid(idempotencyKey)
+    || !documentUuids.every(isPermanentUuid)) {
+    throw new Error('PERMANENT_UUID_REQUIRED');
+  }
+  if (new Set(documentUuids).size !== documentUuids.length) {
+    throw new Error('DOCUMENT_ORDER_DUPLICATE');
+  }
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 0) {
+    throw new Error('DOCUMENT_ORDER_VERSION_INVALID');
+  }
+  return {
+    contractVersion: CURRICULUM_WRITE_CONTRACT_VERSION,
+    action: 'document.order',
+    idempotencyKey,
+    categoryUuid,
+    documentUuids: [...documentUuids],
+    expectedVersion,
   };
 }

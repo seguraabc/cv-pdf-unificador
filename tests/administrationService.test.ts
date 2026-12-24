@@ -33,6 +33,9 @@ function asFile(item: CVEntry, originalIndex = 0): DocumentFile {
     fecha: item.FECHA ?? '',
     originalIndex,
     url: item['LINK A COMPROBANTE'],
+    entryId: item.id,
+    entryUuid: item.persistentId,
+    documentType: 'COMPROBANTE',
   };
 }
 
@@ -118,7 +121,7 @@ describe('administración temporal de antecedentes', () => {
       criteria: 'fecha',
       direction: 'desc',
       categoryOrder: ['Becas'],
-      manualOrderIds: [],
+      manualOrderIdsByCategory: {},
     });
 
     expect(sorted.map(file => file.id)).toEqual(['older', 'newer']);
@@ -182,7 +185,7 @@ describe('administración temporal de antecedentes', () => {
       criteria: 'manual',
       direction: 'asc',
       categoryOrder: ['Becas', 'Idiomas'],
-      manualOrderIds: ['second', 'first'],
+      manualOrderIdsByCategory: { BECAS: ['second'], IDIOMAS: ['first'] },
     });
     const firstBuffer = new Uint8Array([1]).buffer;
     const secondBuffer = new Uint8Array([2]).buffer;

@@ -9,6 +9,10 @@ export interface CVEntry {
   /** Versión del último evento persistido, para control de concurrencia. */
   version?: number;
   categoryUuid?: string;
+  /** UUID permanente del comprobante principal, distinto del analítico. */
+  receiptDocumentId?: string;
+  /** UUID permanente del PDF analítico, distinto del comprobante principal. */
+  analyticDocumentId?: string;
   /** Estado lógico persistido por UUID; las fuentes existentes son activas por defecto. */
   status?: EntryStatus;
   CATEGORIA: string;
@@ -25,6 +29,12 @@ export interface DocumentFile {
   originalIndex: number;
   fecha: string;
   categoria: string;
+  /** UUID permanente del antecedente propietario del documento. */
+  entryUuid?: string;
+  /** Identificador de la entrada en memoria, usado para selección y estado. */
+  entryId: string;
+  /** Tipo estable que distingue los PDF de un mismo antecedente. */
+  documentType: 'COMPROBANTE' | 'ANALITICO';
 }
 
 export interface ProcessingStatus {

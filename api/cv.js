@@ -4,7 +4,7 @@ import {
   parseAllowedEmails,
 } from './cvCore.js';
 
-const MAX_BODY_BYTES = 16 * 1024;
+const MAX_BODY_BYTES = 64 * 1024;
 
 function firstHeader(value) {
   return Array.isArray(value) ? value[0] : value;
@@ -21,7 +21,7 @@ export default async function handler(req, res) {
 
   const contentLength = Number(firstHeader(req.headers?.['content-length']) ?? 0);
   if (contentLength > MAX_BODY_BYTES) {
-    return res.status(413).json({ ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'La solicitud supera 16 KB.' });
+    return res.status(413).json({ ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'La solicitud supera 64 KB.' });
   }
 
   const authorization = firstHeader(req.headers?.authorization) ?? '';

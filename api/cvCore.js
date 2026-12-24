@@ -5,7 +5,7 @@ import {
   verify as verifySignature,
 } from 'node:crypto';
 
-export const WRITE_ACTIONS = new Set(['entry.update', 'category.create', 'category.order']);
+export const WRITE_ACTIONS = new Set(['entry.update', 'category.create', 'category.order', 'document.order']);
 const GOOGLE_ISSUERS = new Set(['accounts.google.com', 'https://accounts.google.com']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -145,6 +145,19 @@ export function validateClientCommand(body) {
       || new Set(body.categoryUuids).size !== body.categoryUuids.length
       || !Number.isInteger(body.expectedCatalogVersion)) {
       throw new CvApiError(400, 'INVALID_CATEGORY_ORDER', 'El orden de categorías es inválido.');
+    }
+    return body;
+  }
+
+  if (body.action === 'document.order') {
+    assertUuid(body.idempotencyKey, 'IDEMPOTENCY_UUID_REQUIRED');
+    assertUuid(body.categoryUuid, 'CATEGORY_UUID_REQUIRED');
+    if (!Array.isArray(body.documentUuids)
+      || !body.documentUuids.every(value => typeof value === 'string' && UUID_PATTERN.test(value))
+      || new Set(body.documentUuids).size !== body.documentUuids.length
+      || !Number.isInteger(body.expectedVersion)
+      || body.expectedVersion < 0) {
+      throw new CvApiError(400, 'INVALID_DOCUMENT_ORDER', 'El orden de documentos es inválido.');
     }
     return body;
   }

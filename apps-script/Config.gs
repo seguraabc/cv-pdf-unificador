@@ -5,12 +5,16 @@ const CV_CONFIG = Object.freeze({
     identities: 'Identidades',
     edits: 'Ediciones',
     categories: 'Categorias',
+    documents: 'Documentos',
+    documentOrders: 'OrdenAntecedentes',
     operations: 'Operaciones',
   }),
   headers: Object.freeze({
     identities: ['entry_uuid', 'source_key', 'created_at', 'status'],
     edits: ['event_uuid', 'entry_uuid', 'title', 'category_uuid', 'category_name', 'date_value', 'date_precision', 'entry_status', 'version', 'actor', 'idempotency_key', 'created_at'],
     categories: ['category_uuid', 'name', 'normalized_name', 'academic_order', 'active', 'version', 'created_at', 'updated_at'],
+    documents: ['document_uuid', 'entry_uuid', 'document_type', 'source_url', 'active', 'created_at', 'updated_at'],
+    documentOrders: ['event_uuid', 'category_uuid', 'order_json', 'version', 'actor', 'idempotency_key', 'created_at'],
     operations: ['idempotency_key', 'action', 'response_json', 'created_at'],
   }),
   properties: Object.freeze({

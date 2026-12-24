@@ -56,6 +56,7 @@ function dispatchCommand_(command) {
   if (command.action === 'entry.update') return updateEntry_(command);
   if (command.action === 'category.create') return createCategory_(command);
   if (command.action === 'category.order') return saveCategoryOrder_(command);
+  if (command.action === 'document.order') return saveDocumentOrder_(command);
   throw new CvDomainError('UNKNOWN_ACTION', 'Acción no admitida.', 400);
 }
 
@@ -71,6 +72,8 @@ function buildBootstrap_() {
   const identitySheet = spreadsheet.getSheetByName(CV_CONFIG.sheets.identities);
   const editSheet = spreadsheet.getSheetByName(CV_CONFIG.sheets.edits);
   const categorySheet = spreadsheet.getSheetByName(CV_CONFIG.sheets.categories);
+  const documentSheet = spreadsheet.getSheetByName(CV_CONFIG.sheets.documents);
+  const documentOrderSheet = spreadsheet.getSheetByName(CV_CONFIG.sheets.documentOrders);
   const warnings = [];
   if (!sourceSheet || !identitySheet || !editSheet || !categorySheet) {
     return { contractVersion: 1, migrationRequired: true, identities: [], edits: [], categories: [], catalogVersion: 0, warnings: ['MIGRATION_REQUIRED'] };
@@ -92,6 +95,9 @@ function buildBootstrap_() {
     uuid: row.category_uuid, name: row.name, normalizedName: row.normalized_name,
     academicOrder: Number(row.academic_order), active: String(row.active).toUpperCase() === 'TRUE', version: Number(row.version),
   })).sort((a, b) => a.academicOrder - b.academicOrder);
+  const documents = readObjects_(documentSheet, CV_CONFIG.headers.documents)
+    .filter(row => String(row.active).toUpperCase() === 'TRUE');
+  const documentByOwnerAndType = new Map(documents.map(row => [`${row.entry_uuid}|${row.document_type}`, row.document_uuid]));
   const knownKeys = new Set(identities.map(item => item.sourceKey));
   const migrationRequired = sourceRecords.some(record => !knownKeys.has(record.sourceKey));
   if (migrationRequired) warnings.push('UNMAPPED_SOURCE_ROWS');
@@ -104,8 +110,31 @@ function buildBootstrap_() {
     dateValue: record.fields.date,
     receiptUrl: record.fields.receiptUrl,
     analyticUrl: record.fields.analyticUrl,
+    receiptDocumentUuid: documentByOwnerAndType.get(`${uuidBySourceKey[record.sourceKey]}|COMPROBANTE`) || null,
+    analyticDocumentUuid: documentByOwnerAndType.get(`${uuidBySourceKey[record.sourceKey]}|ANALITICO`) || null,
   }));
-  return { contractVersion: 1, migrationRequired, identities, edits, categories, sourceEntries, catalogVersion: getCatalogVersion_(), warnings };
+  const missingDocumentIdentities = sourceEntries.some(entry => (
+    (entry.receiptUrl && !entry.receiptDocumentUuid) || (entry.analyticUrl && !entry.analyticDocumentUuid)
+  ));
+  if (missingDocumentIdentities) warnings.push('UNMAPPED_DOCUMENTS');
+  if (!documentOrderSheet) warnings.push('DOCUMENT_ORDER_SHEET_MISSING');
+  const latestDocumentOrders = {};
+  readObjects_(documentOrderSheet, CV_CONFIG.headers.documentOrders).forEach(row => {
+    if (!latestDocumentOrders[row.category_uuid] || Number(row.version) > Number(latestDocumentOrders[row.category_uuid].version)) {
+      latestDocumentOrders[row.category_uuid] = row;
+    }
+  });
+  const documentOrders = Object.values(latestDocumentOrders).map(row => {
+    let documentUuids = [];
+    try { documentUuids = JSON.parse(row.order_json); } catch (error) { warnings.push('INVALID_DOCUMENT_ORDER'); }
+    return { categoryUuid: row.category_uuid, documentUuids: Array.isArray(documentUuids) ? documentUuids : [], version: Number(row.version) };
+  });
+  return {
+    contractVersion: 1,
+    migrationRequired: migrationRequired || missingDocumentIdentities,
+    identities, edits, categories, sourceEntries, documentOrders,
+    catalogVersion: getCatalogVersion_(), warnings,
+  };
 }
 
 function withWriteLock_(callback) {
@@ -212,6 +241,64 @@ function saveCategoryOrder_(command) {
     recordIdempotentResult_(command.idempotencyKey, command.action, data);
     return { data, warnings };
   });
+}
+
+function saveDocumentOrder_(command) {
+  validateUuid_(command.idempotencyKey, 'IDEMPOTENCY_UUID_REQUIRED');
+  validateUuid_(command.categoryUuid, 'CATEGORY_UUID_REQUIRED');
+  if (!Array.isArray(command.documentUuids) || new Set(command.documentUuids).size !== command.documentUuids.length) {
+    throw new CvDomainError('INVALID_DOCUMENT_ORDER', 'El orden de documentos contiene duplicados o no es una lista.', 400);
+  }
+  command.documentUuids.forEach(uuid => validateUuid_(uuid, 'DOCUMENT_UUID_REQUIRED'));
+  if (!Number.isInteger(command.expectedVersion) || command.expectedVersion < 0) {
+    throw new CvDomainError('INVALID_DOCUMENT_ORDER_VERSION', 'La versión del orden es inválida.', 400);
+  }
+  return withWriteLock_(() => {
+    const duplicate = findIdempotentResult_(command.idempotencyKey);
+    if (duplicate) return { data: duplicate };
+    const spreadsheet = getCvSpreadsheet_();
+    const categories = readObjects_(ensureInternalSheet_(CV_CONFIG.sheets.categories, CV_CONFIG.headers.categories), CV_CONFIG.headers.categories);
+    if (!categories.some(row => row.category_uuid === command.categoryUuid && String(row.active).toUpperCase() === 'TRUE')) {
+      throw new CvDomainError('CATEGORY_NOT_FOUND', 'La categoría no existe o está inactiva.', 404);
+    }
+    const documents = readObjects_(ensureInternalSheet_(CV_CONFIG.sheets.documents, CV_CONFIG.headers.documents), CV_CONFIG.headers.documents);
+    const documentByUuid = new Map(documents.map(row => [row.document_uuid, row]));
+    if (command.documentUuids.some(uuid => !documentByUuid.has(uuid))) {
+      throw new CvDomainError('DOCUMENT_NOT_FOUND', 'El orden contiene un PDF sin UUID permanente registrado.', 404);
+    }
+    const categoryByEntry = currentCategoryUuidByEntry_(spreadsheet, categories);
+    if (command.documentUuids.some(uuid => categoryByEntry[documentByUuid.get(uuid).entry_uuid] !== command.categoryUuid)) {
+      throw new CvDomainError('DOCUMENT_CATEGORY_MISMATCH', 'El orden contiene un PDF de otra categoría.', 400);
+    }
+    const sheet = ensureInternalSheet_(CV_CONFIG.sheets.documentOrders, CV_CONFIG.headers.documentOrders);
+    const rows = readObjects_(sheet, CV_CONFIG.headers.documentOrders).filter(row => row.category_uuid === command.categoryUuid);
+    const currentVersion = rows.reduce((max, row) => Math.max(max, Number(row.version)), 0);
+    if (command.expectedVersion !== currentVersion) {
+      throw new CvDomainError('VERSION_CONFLICT', 'El orden fue modificado desde otro dispositivo. Actualizá los datos.', 409);
+    }
+    const version = currentVersion + 1;
+    sheet.appendRow([
+      Utilities.getUuid(), command.categoryUuid, JSON.stringify(command.documentUuids), version,
+      command.actor, command.idempotencyKey, new Date().toISOString(),
+    ]);
+    const data = { categoryUuid: command.categoryUuid, version };
+    return { data: recordIdempotentResult_(command.idempotencyKey, command.action, data) };
+  });
+}
+
+function currentCategoryUuidByEntry_(spreadsheet, categories) {
+  const categoryByNormalizedName = Object.fromEntries(categories.map(row => [row.normalized_name, row.category_uuid]));
+  const sourceRecords = sourceRecordsFromValues_(spreadsheet.getSheetByName(CV_CONFIG.sheets.source).getDataRange().getDisplayValues());
+  const sourceCategoryByKey = Object.fromEntries(sourceRecords.map(record => [record.sourceKey, categoryByNormalizedName[normalizeCategoryName_(record.fields.category)]]));
+  const categoryByEntry = {};
+  readObjects_(spreadsheet.getSheetByName(CV_CONFIG.sheets.identities), CV_CONFIG.headers.identities)
+    .forEach(row => { categoryByEntry[row.entry_uuid] = sourceCategoryByKey[row.source_key]; });
+  const latestEdits = {};
+  readObjects_(spreadsheet.getSheetByName(CV_CONFIG.sheets.edits), CV_CONFIG.headers.edits).forEach(row => {
+    if (!latestEdits[row.entry_uuid] || Number(row.version) > Number(latestEdits[row.entry_uuid].version)) latestEdits[row.entry_uuid] = row;
+  });
+  Object.values(latestEdits).forEach(row => { categoryByEntry[row.entry_uuid] = row.category_uuid; });
+  return categoryByEntry;
 }
 
 function syncCategoriesWithForm_() {

@@ -3,6 +3,7 @@ import {
   buildCategoryCreateCommand,
   buildEntryStatusCommand,
   buildEntryUpdateCommand,
+  buildDocumentOrderCommand,
   CURRICULUM_WRITE_CONTRACT_VERSION,
 } from '../services/persistenceContract';
 import { CVEntry } from '../types';
@@ -74,6 +75,23 @@ describe('contrato futuro de persistencia', () => {
         academicOrder: 24,
         active: true,
       },
+    });
+  });
+
+  it('persiste UUID distintos para cada PDF dentro de una categoría', () => {
+    const secondDocumentUuid = '123e4567-e89b-42d3-a456-426614174002';
+    expect(buildDocumentOrderCommand(
+      ENTITY_UUID,
+      [IDEMPOTENCY_UUID, secondDocumentUuid],
+      '123e4567-e89b-42d3-b456-426614174003',
+      7,
+    )).toEqual({
+      contractVersion: CURRICULUM_WRITE_CONTRACT_VERSION,
+      action: 'document.order',
+      categoryUuid: ENTITY_UUID,
+      documentUuids: [IDEMPOTENCY_UUID, secondDocumentUuid],
+      idempotencyKey: '123e4567-e89b-42d3-b456-426614174003',
+      expectedVersion: 7,
     });
   });
 });

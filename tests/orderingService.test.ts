@@ -9,7 +9,7 @@ function file(
   originalIndex: number,
   url = `https://example.test/${id}.pdf`,
 ): DocumentFile {
-  return { id, categoria, fecha, originalIndex, url, label: id };
+  return { id, categoria, fecha, originalIndex, url, label: id, entryId: id, documentType: 'COMPROBANTE' };
 }
 
 describe('ordenamiento de documentos', () => {
@@ -29,7 +29,7 @@ describe('ordenamiento de documentos', () => {
       criteria: 'academico',
       direction: 'asc',
       categoryOrder,
-      manualOrderIds: [],
+      manualOrderIdsByCategory: {},
     });
 
     expect(sorted.map(item => item.id)).toEqual([
@@ -48,7 +48,7 @@ describe('ordenamiento de documentos', () => {
       criteria: 'academico',
       direction: 'desc',
       categoryOrder,
-      manualOrderIds: [],
+      manualOrderIdsByCategory: {},
     });
     expect(sorted.map(item => item.id)).toEqual(['primero', 'segundo']);
   });
@@ -60,21 +60,38 @@ describe('ordenamiento de documentos', () => {
       criteria: 'fecha',
       direction: 'desc',
       categoryOrder,
-      manualOrderIds: [],
+      manualOrderIdsByCategory: {},
     });
     expect(sorted.map(item => item.id)).toEqual(['b', 'a']);
   });
 
-  it('respeta el orden manual y no vuelve al académico por sí solo', () => {
+  it('prioriza el orden guardado dentro del modo académico sin romper la jerarquía de categorías', () => {
     const files = [file('a', 'Becas', '2025', 0), file('b', 'Idiomas', '2024', 1), file('c', 'Becas', '2023', 2)];
     const sorted = sortDocumentFiles({
       files,
-      criteria: 'manual',
+      criteria: 'academico',
       direction: 'asc',
       categoryOrder,
-      manualOrderIds: ['c', 'b', 'a'],
+      manualOrderIdsByCategory: { BECAS: ['c', 'a'], IDIOMAS: ['b'] },
     });
-    expect(sorted.map(item => item.id)).toEqual(['c', 'b', 'a']);
+    expect(sorted.map(item => item.id)).toEqual(['c', 'a', 'b']);
+  });
+
+  it('ubica documentos nuevos después del orden persistido y los desempata cronológicamente', () => {
+    const files = [
+      file('guardado-1', 'Becas', '2020', 0),
+      file('nuevo-antiguo', 'Becas', '2023', 1),
+      file('guardado-2', 'Becas', '2025', 2),
+      file('nuevo-reciente', 'Becas', '2026', 3),
+    ];
+    const sorted = sortDocumentFiles({
+      files,
+      criteria: 'academico',
+      direction: 'asc',
+      categoryOrder,
+      manualOrderIdsByCategory: { BECAS: ['guardado-2', 'guardado-1'] },
+    });
+    expect(sorted.map(item => item.id)).toEqual(['guardado-2', 'guardado-1', 'nuevo-reciente', 'nuevo-antiguo']);
   });
 
   it('no muta documentos, selecciones ni exclusiones durante el reordenamiento', () => {
@@ -87,7 +104,7 @@ describe('ordenamiento de documentos', () => {
       criteria: 'academico',
       direction: 'asc',
       categoryOrder,
-      manualOrderIds: [],
+      manualOrderIdsByCategory: {},
     });
 
     expect(files.map(item => item.id)).toEqual(originalIds);
